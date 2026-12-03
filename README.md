@@ -15,13 +15,14 @@ outbound: cfmail → Worker /api/send (bearer token) → env.EMAIL.send() → re
 
 ## Deploy
 
-1. Edit `worker/wrangler.jsonc` `vars`:
-   - `FROM_ADDRESS`: the address Claude uses. A subdomain such as `claude@agent.yourdomain.com` keeps it away from your main domain's mail and reputation.
-   - `TRUSTED_SENDERS`: your own addresses, for example `you@gmail.com,@yourcompany.com`.
-   - `ALLOWED_RECIPIENTS`: empty means Claude can send to anyone. Set a list to restrict it.
-   - `DAILY_SEND_LIMIT`, and `FORWARD_TO` (optional: CC every inbound mail to a verified address you own).
+1. `cp worker/config.example.env worker/config.env` and fill it in. `config.env` is git-ignored, so your addresses never end up in the repo:
+   - `FROM_ADDRESS`: the address the agent uses. A subdomain such as `claude@agent.yourdomain.com` keeps it away from your main domain's mail and reputation.
+   - `TRUSTED_SENDERS`: your own addresses, for example `you@gmail.com,@yourcompany.com`. Empty means all inbound mail is shown as untrusted.
+   - `ALLOWED_RECIPIENTS`: empty means the agent can send to anyone. Set a list to restrict it.
+   - `DAILY_SEND_LIMIT`, `FROM_NAME`, and `FORWARD_TO` (optional: forward every inbound mail to a verified address you own).
 2. `cd worker && npm install && npx wrangler login && ./deploy.sh`
-   - This creates D1 and R2, applies the migration, deploys, generates the API token and writes `~/.config/cfmail/config.json`.
+   - This creates D1 and R2 (bound by name, so no IDs go into `wrangler.jsonc`), applies the migration, deploys with the values from `config.env` passed as `--var`, generates the API token and writes `~/.config/cfmail/config.json`.
+   - Always redeploy with `./deploy.sh`. A bare `wrangler deploy` resets those vars to the empty defaults in `wrangler.jsonc`.
 3. In the Cloudflare dashboard:
    - **Email Service → Email Sending → Onboard Domain** for the domain of `FROM_ADDRESS`. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically.
    - **Email Routing**: enable it on that domain or subdomain, then **Routing rules → custom address → Send to a Worker → `agent-mail`**. A catch-all rule pointing to the Worker also works.
@@ -31,7 +32,15 @@ Notes:
 - Email Sending is in **beta**.
 - Sending to arbitrary recipients needs the **Workers Paid** plan. On the Free plan, `send` only reaches verified destination addresses and returns `E_RECIPIENT_PLAN_RESTRICTED` for anyone else.
 
-To use the CLI on another machine, copy `cli/cfmail` and `~/.config/cfmail/config.json`. Alternatively, set `CFMAIL_URL` and `CFMAIL_TOKEN`.
+## Install the CLI and skill on another machine
+
+Needs Node 18+. Nothing to build: this downloads `cfmail` into `~/.local/bin` and the skill into `~/.claude/skills/email`. Run the same command again to update.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh | sh
+```
+
+If there's no config yet, the script asks for the Worker URL and the API token (the input is hidden) and writes `~/.config/cfmail/config.json` with mode 600. The token is in that file on the machine you deployed from. Alternatively, set `CFMAIL_URL` and `CFMAIL_TOKEN` in the environment. To pin a version, set `CFMAIL_REF=<tag or commit>`.
 
 ## Trust model
 
