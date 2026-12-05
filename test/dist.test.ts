@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { CLI, SKILL } from "../src/dist";
+import { api, apiJson, clearDb, deliver, eml, makeEnv } from "./helpers";
+
+async function shortHash(s: string) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d).slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+describe("bundled CLI, skill and installer", () => {
+  const { env } = makeEnv();
+
+  it("bundles the real files", () => {
+    expect(CLI.startsWith("#!/usr/bin/env node")).toBe(true);
+    expect(SKILL).toMatch(/^---\nname: email\n/);
+  });
+
+  it("serves /cli and /skill without auth, with their versions", async () => {
+    const cli = await api(env, "GET", "/cli", undefined, null);
+    expect(cli.status).toBe(200);
+    const body = await cli.text();
+    expect(body).toBe(CLI);
+    expect(cli.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
+    const skill = await api(env, "GET", "/skill", undefined, null);
+    expect(await skill.text()).toBe(SKILL);
+    expect(skill.headers.get("x-cfmail-skill")).toBe(await shortHash(SKILL));
+  });
+
+  it("serves an installer with this Worker's URL filled in", async () => {
+    const res = await api(env, "GET", "/install", undefined, null);
+    const sh = await res.text();
+    expect(sh.startsWith("#!/bin/sh")).toBe(true);
+    expect(sh).toContain('worker="https://worker.example"');
+    expect(sh).not.toContain("__CFMAIL_WORKER_URL__");
+  });
+
+  it("tags API responses with the bundled versions, and status reports cli_version", async () => {
+    const res = await api(env, "GET", "/api/status");
+    expect(res.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
+    expect(res.headers.get("x-cfmail-skill")).toBe(await shortHash(SKILL));
+    expect((await res.json<any>()).cli_version).toBe(await shortHash(CLI));
+  });
+
+  it("does not tag 401s (nothing leaks before auth)", async () => {
+    const res = await api(env, "GET", "/api/status", undefined, null);
+    expect(res.headers.get("x-cfmail-cli")).toBeNull();
+  });
+
+  it("tags authenticated error responses too, so an old CLI still updates", async () => {
+    const res = await api(env, "GET", "/api/nope");
+    expect(res.status).toBe(404);
+    expect(res.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
+  });
+});
+
+describe("setup page", () => {
+  it("shows what's missing without revealing values", async () => {
+    const { env } = makeEnv({ FROM_ADDRESS: "none", API_TOKEN: "" });
+    await clearDb(env);
+    const html = await (await api(env, "GET", "/", undefined, null)).text();
+    expect(html).toContain("curl -fsSL https://worker.example/install | sh");
+    expect(html).toContain("Set the <code>API_TOKEN</code> secret");
+    expect(html).toContain("Set the <code>FROM_ADDRESS</code> secret");
+    expect(html).toContain("Email Routing");
+    expect(html).toContain("Onboard Domain");
+  });
+
+  it("marks configured steps done and never prints settings", async () => {
+    const { env } = makeEnv({ FROM_ADDRESS: "claude@agent.mydomain.dev" });
+    await clearDb(env);
+    await deliver(env, eml({ from: "boss@example.org", subject: "hi" }));
+    const html = await (await api(env, "GET", "/", undefined, null)).text();
+    expect(html).not.toContain("Set the <code>API_TOKEN</code> secret");
+    expect(html).not.toContain("Set the <code>FROM_ADDRESS</code> secret");
+    for (const secret of ["testtoken-0123456789", "claude@agent.mydomain.dev", "boss@example.org", "trusted.example"]) {
+      expect(html).not.toContain(secret);
+    }
+  });
+
+  it("404s unknown public paths and non-GET", async () => {
+    const { env } = makeEnv();
+    expect((await api(env, "GET", "/nope", undefined, null)).status).toBe(404);
+    expect((await api(env, "POST", "/install", {}, null)).status).toBe(404);
+  });
+});
+
+describe("setting keywords", () => {
+  it("TRUSTED_SENDERS=none trusts nobody; ALLOWED_RECIPIENTS=anyone allows anyone", async () => {
+    const { env, sent } = makeEnv({ TRUSTED_SENDERS: "none", ALLOWED_RECIPIENTS: "anyone" });
+    const s = await apiJson(env, "GET", "/api/status");
+    expect(s.trusted_senders).toEqual([]);
+    expect(s.allowed_recipients).toEqual([]);
+    expect(s.sending_disabled).toBeUndefined();
+    expect((await apiJson(makeEnv({ ALLOWED_RECIPIENTS: "-" }).env, "GET", "/api/status")).sending_disabled).toBeUndefined();
+    const res = await api(env, "POST", "/api/send", { to: "anyone@else.example", subject: "s", text: "t" });
+    expect(res.status).toBe(200);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("ALLOWED_RECIPIENTS=none disables sending instead of allowing anyone", async () => {
+    const { env, sent } = makeEnv({ ALLOWED_RECIPIENTS: "none" });
+    expect((await apiJson(env, "GET", "/api/status")).sending_disabled).toBe(true);
+    const res = await api(env, "POST", "/api/send", { to: "anyone@else.example", subject: "s", text: "t" });
+    expect(res.status).toBe(403);
+    expect((await res.json<any>()).error).toMatch(/sending is disabled/);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses every request while API_TOKEN is short or a placeholder, and says why", async () => {
+    for (const t of ["short", "change-me-change-me-123"]) {
+      const { env } = makeEnv({ API_TOKEN: t });
+      const res = await api(env, "GET", "/api/status", undefined, t);
+      expect(res.status).toBe(503);
+      expect((await res.json<any>()).code).toBe("NOT_CONFIGURED");
+      const html = await (await api(env, "GET", "/", undefined, null)).text();
+      expect(html).toContain("Set the <code>API_TOKEN</code> secret");
+    }
+  });
+
+  it("flags the example from address on the setup page", async () => {
+    const { env } = makeEnv({ FROM_ADDRESS: "claude@agent.example.com" });
+    const html = await (await api(env, "GET", "/", undefined, null)).text();
+    expect(html).toContain("Set the <code>FROM_ADDRESS</code> secret");
+  });
+
+  it("send fails clearly when FROM_ADDRESS is unset", async () => {
+    const { env } = makeEnv({ FROM_ADDRESS: "none" });
+    const res = await api(env, "POST", "/api/send", { to: "a@b.example", subject: "s", text: "t" });
+    expect(res.status).toBe(500);
+    expect((await res.json<any>()).code).toBe("NOT_CONFIGURED");
+  });
+});

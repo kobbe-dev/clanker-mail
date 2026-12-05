@@ -1,0 +1,52 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "agent-mail",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Personal settings are secrets, not vars, so they stay out of the repo and survive every deploy
+  // (deploys never delete secrets). Set them with the Deploy button's prompts, ./deploy.sh
+  // (from config.env), the dashboard, or `npx wrangler secret put NAME`:
+  //   API_TOKEN          bearer token for the API and the cfmail CLI (16+ characters)
+  //   FROM_ADDRESS       the address the agent sends from
+  //   TRUSTED_SENDERS    comma-separated addresses or "@domain.com"; empty or "none" = trust nobody
+  //   ALLOWED_RECIPIENTS same format; empty or "anyone" = may send to anyone, "none" = sending disabled
+  //   FORWARD_TO         optional: forward every inbound mail to this verified address
+  "secrets": {
+    "required": ["API_TOKEN", "FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"]
+  },
+
+  // Non-personal defaults. Change them here (in your copy of the repo) or in the dashboard.
+  "vars": {
+    "FROM_NAME": "Claude",
+    // Max outbound recipients (to + cc, summed over messages) per rolling 24h.
+    "DAILY_SEND_LIMIT": "50",
+    // Attachment extensions the Worker refuses to send (comma-separated, no dots).
+    "BLOCKED_ATTACHMENT_EXT": "exe,bat,cmd,scr,vbs,js,msi,ps1"
+  },
+
+  // Optional: let Wrangler create the Email Routing rule on deploy instead of the dashboard.
+  // A literal address, or "*@example.com" (zone apex only) for a catch-all.
+  // "addresses": ["claude@agent.example.com"],
+
+  // The Worker serves the CLI, the skill and the installer (GET /cli, /skill, /install), so every
+  // machine's CLI updates itself to match the deployed Worker.
+  "rules": [{ "type": "Text", "globs": ["**/cli/cfmail", "**/*.md", "**/*.sh"], "fallthrough": true }],
+
+  "send_email": [{ "name": "EMAIL" }],
+
+  // Hourly purge (50 rows per run) of messages that have been in the trash for 30+ days.
+  "triggers": { "crons": ["17 * * * *"] },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agent-mail",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "agent-mail" }]
+}

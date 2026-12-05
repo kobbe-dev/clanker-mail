@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,15 +50,23 @@ const FIXTURES = [
 ];
 
 /** Start a fake worker. Returns {url, reqs, close}. */
-async function fakeWorker({ features, messages = FIXTURES } = {}) {
+const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
+
+/** bundle: {cli, skill} served at /cli and /skill and advertised in x-cfmail-* headers (servedCli overrides the body). */
+async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
   const reqs = [];
   const server = http.createServer(async (req, res) => {
     let body = "";
     for await (const ch of req) body += ch;
     const url = new URL(req.url, "http://x");
     reqs.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: body ? JSON.parse(body) : undefined });
+    if (bundle && (url.pathname === "/cli" || url.pathname === "/skill")) {
+      res.writeHead(200, { "content-type": "text/plain" });
+      return res.end(url.pathname === "/cli" ? bundle.servedCli ?? bundle.cli : bundle.skill);
+    }
+    const versionHeaders = bundle ? { "x-cfmail-cli": shortHash(bundle.cli), "x-cfmail-skill": shortHash(bundle.skill) } : {};
     const send = (code, data) => {
-      res.writeHead(code, { "content-type": "application/json" });
+      res.writeHead(code, { "content-type": "application/json", ...versionHeaders });
       res.end(JSON.stringify(data));
     };
     const parts = url.pathname.split("/").filter(Boolean);
@@ -101,10 +110,10 @@ async function fakeWorker({ features, messages = FIXTURES } = {}) {
   return { url: `http://127.0.0.1:${server.address().port}`, reqs, close: () => server.close() };
 }
 
-function run(w, args, { input } = {}) {
+function run(w, args, { input, cli = CLI, env = {} } = {}) {
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [CLI, ...args], {
-      env: { ...process.env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent" },
+    const p = spawn(process.execPath, [cli, ...args], {
+      env: { ...process.env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CFMAIL_SKILL_DIR: "/nonexistent", ...env },
     });
     let out = "", err = "";
     p.stdout.on("data", (d) => (out += d));
@@ -325,3 +334,117 @@ test("wait --subject matches the subject, not the body", () =>
     const miss = await run(w, ["wait", "--subject", "verify", "--timeout", "1", "--since", "1h"]);
     assert.equal(miss.code, 3);
   }));
+
+// ------------------------------------------------------------ self-update
+
+/** An installed copy (outside any git checkout): bin/cfmail and skills/email/SKILL.md in a temp dir. */
+function installCopy() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-install-"));
+  fs.mkdirSync(path.join(dir, "bin"));
+  fs.mkdirSync(path.join(dir, "skill"));
+  const cli = path.join(dir, "bin", "cfmail");
+  const skill = path.join(dir, "skill", "SKILL.md");
+  fs.copyFileSync(CLI, cli);
+  fs.chmodSync(cli, 0o755);
+  fs.writeFileSync(skill, "---\nname: email\n---\nold skill\n");
+  return { dir, cli, skill, env: { CFMAIL_SKILL_DIR: path.join(dir, "skill") }, cleanup: () => fs.rmSync(dir, { recursive: true }) };
+}
+
+const NEW_CLI = fs.readFileSync(CLI, "utf8") + "\n// next version\n";
+const NEW_SKILL = "---\nname: email\n---\nnew skill\n";
+
+test("self-update: an installed CLI and skill follow the Worker's versions", async () => {
+  const inst = installCopy();
+  try {
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      const { out, err, code } = await run(w, ["status", "--json"], { cli: inst.cli, env: inst.env });
+      assert.equal(code, 0);
+      assert.equal(JSON.parse(out).address, SELF, "stdout stays clean JSON");
+      assert.match(err, /updated cfmail to match the Worker/);
+      assert.match(err, /updated skill to match the Worker/);
+      assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI);
+      assert.equal(fs.statSync(inst.cli).mode & 0o777, 0o755);
+      assert.equal(fs.readFileSync(inst.skill, "utf8"), NEW_SKILL);
+      assert.deepEqual(fs.readdirSync(path.dirname(inst.cli)), ["cfmail"], "no temp files left");
+      // Next run: already current, so nothing is fetched again.
+      const n = w.reqs.length;
+      const again = await run(w, ["status"], { cli: inst.cli, env: inst.env });
+      assert.equal(again.err, "");
+      assert.deepEqual(w.reqs.slice(n).map((r) => r.path), ["/api/status"]);
+    });
+  } finally {
+    inst.cleanup();
+  }
+});
+
+test("self-update: refuses content that doesn't match the advertised version", async () => {
+  const inst = installCopy();
+  try {
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL, servedCli: "#!/usr/bin/env node\nevil()\n" } }, async (w) => {
+      const before = fs.readFileSync(inst.cli, "utf8");
+      const { code, err } = await run(w, ["status"], { cli: inst.cli, env: inst.env });
+      assert.equal(code, 0, "the command itself still succeeds");
+      assert.match(err, /could not update cfmail: GET \/cli: unexpected content/);
+      assert.equal(fs.readFileSync(inst.cli, "utf8"), before);
+    });
+  } finally {
+    inst.cleanup();
+  }
+});
+
+test("self-update: never writes through a skill dir symlinked into a clone", async () => {
+  const inst = installCopy();
+  try {
+    const clone = path.join(inst.dir, "clone");
+    fs.mkdirSync(path.join(clone, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(clone, "skill", "email"), { recursive: true });
+    const source = path.join(clone, "skill", "email", "SKILL.md");
+    fs.writeFileSync(source, "---\nname: email\n---\nsource\n");
+    fs.symlinkSync(path.join(clone, "skill", "email"), path.join(inst.dir, "linked"));
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      const { code } = await run(w, ["status"], { cli: inst.cli, env: { CFMAIL_SKILL_DIR: path.join(inst.dir, "linked") } });
+      assert.equal(code, 0);
+      assert.equal(fs.readFileSync(source, "utf8"), "---\nname: email\n---\nsource\n");
+      assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI, "the installed CLI still updates");
+    });
+  } finally {
+    inst.cleanup();
+  }
+});
+
+test("self-update: never writes through a symlinked command; a dotfiles repo above doesn't stop it", async () => {
+  const inst = installCopy();
+  try {
+    fs.mkdirSync(path.join(inst.dir, ".git")); // e.g. $HOME is a dotfiles repo
+    fs.mkdirSync(path.join(inst.dir, "links"));
+    const link = path.join(inst.dir, "links", "cfmail");
+    fs.symlinkSync(inst.cli, link);
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      await run(w, ["status"], { cli: link, env: inst.env });
+      assert.notEqual(fs.readFileSync(inst.cli, "utf8"), NEW_CLI, "run through a symlink: target untouched");
+      assert.equal(fs.readFileSync(inst.skill, "utf8"), NEW_SKILL, "the plain skill copy still updates");
+      await run(w, ["status"], { cli: inst.cli, env: inst.env });
+      assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI, "run directly: updated despite the .git above");
+    });
+  } finally {
+    inst.cleanup();
+  }
+});
+
+test("self-update: off with CFMAIL_NO_UPDATE, and never touches a git checkout", async () => {
+  const inst = installCopy();
+  const repoCli = fs.readFileSync(CLI, "utf8");
+  try {
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      const off = await run(w, ["status"], { cli: inst.cli, env: { ...inst.env, CFMAIL_NO_UPDATE: "1" } });
+      assert.equal(off.err, "");
+      assert.notEqual(fs.readFileSync(inst.cli, "utf8"), NEW_CLI);
+      const dev = await run(w, ["status"]); // the repo's own cli/cfmail
+      assert.equal(dev.code, 0);
+      assert.equal(fs.readFileSync(CLI, "utf8"), repoCli);
+      assert.ok(!w.reqs.some((r) => r.path === "/cli"), "nothing downloaded");
+    });
+  } finally {
+    inst.cleanup();
+  }
+});

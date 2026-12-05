@@ -18,7 +18,7 @@ describe("auth + status", () => {
 
   it("rejects a malformed JSON body with 400", async () => {
     const res = await worker.fetch(
-      new Request("https://w/api/send", { method: "POST", headers: { authorization: "Bearer testtoken" }, body: "{" }),
+      new Request("https://w/api/send", { method: "POST", headers: { authorization: "Bearer testtoken-0123456789" }, body: "{" }),
       env,
     );
     expect(res.status).toBe(400);

@@ -1,0 +1,50 @@
+{
+  "name": "agent-mail",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "An email address for agents: a Cloudflare Worker that receives and sends mail, plus the cfmail CLI and a Claude Code skill.",
+  "cloudflare": {
+    "label": "agent-mail",
+    "products": [
+      "Workers",
+      "Email Routing",
+      "Email Sending",
+      "D1",
+      "R2"
+    ],
+    "bindings": {
+      "API_TOKEN": {
+        "description": "Bearer token for the API and the `cfmail` CLI: at least 16 random characters, for example from `openssl rand -hex 32`. Keep it: the CLI installer asks for it."
+      },
+      "FROM_ADDRESS": {
+        "description": "The address the agent sends from and receives at, for example `claude@agent.yourdomain.com`. Its domain must be on Cloudflare. A subdomain keeps it away from your main domain's mail."
+      },
+      "TRUSTED_SENDERS": {
+        "description": "Your own addresses, comma-separated: full addresses or `@yourcompany.com`. Mail from them (with DMARC passing) is shown as trusted; everything else is marked untrusted. Type `none` to trust nobody."
+      },
+      "ALLOWED_RECIPIENTS": {
+        "description": "Who the agent may send to, same format. Type `anyone` for no restriction (still capped by `DAILY_SEND_LIMIT`), or `none` to disable sending."
+      },
+      "FORWARD_TO": {
+        "description": "Optional: forward a copy of every inbound mail to this address (it must be a verified Email Routing destination). Type `none` to skip."
+      }
+    }
+  },
+  "scripts": {
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "dev": "wrangler dev",
+    "test": "vitest run && node --test cli/test/*.test.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test"
+  },
+  "dependencies": {
+    "postal-mime": "^4.2.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.170.0"
+  }
+}

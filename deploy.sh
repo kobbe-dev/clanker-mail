@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Set up and deploy from a clone. Safe to re-run: existing resources are reused, the token is kept.
+# Needs: `npx wrangler login` (or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID in env), and config.env
+# (copy config.example.env). Its values are uploaded as Worker secrets, so they never need to be
+# committed and later deploys (including a plain `npm run deploy`) keep them. FROM_NAME,
+# DAILY_SEND_LIMIT and BLOCKED_ATTACHMENT_EXT belong in wrangler.jsonc; set here, they last only
+# until the next deploy without this script.
+set -euo pipefail
+cd "$(dirname "$0")"
+W="npx wrangler"
+
+if [ ! -f config.env ] && [ -f worker/config.env ]; then
+  mv worker/config.env config.env && rmdir worker 2>/dev/null || true
+  echo "Moved worker/config.env to ./config.env (the Worker now lives at the repo root)."
+fi
+[ -f config.env ] || { echo "Missing config.env: cp config.example.env config.env and fill it in."; exit 1; }
+[ -d node_modules ] || npm install --silent
+
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/cfmail/config.json"
+$W whoami >/dev/null || { echo "Run: npx wrangler login"; exit 1; }
+
+# Does the deployed Worker already have a token (e.g. set by the Deploy button)? Then never replace it
+# with a generated one just because this machine has no CLI config.
+has_token=""
+if secrets_out=$($W secret list --format json </dev/null 2>&1); then
+  grep -q '"API_TOKEN"' <<<"$secrets_out" && has_token=1
+elif ! grep -qiE '10007|not found|does not exist' <<<"$secrets_out"; then
+  echo "$secrets_out"
+  echo "Could not list the Worker's secrets, so can't tell whether it already has an API_TOKEN. Fix that and re-run."
+  exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# config.env -> JSON secrets file plus API_TOKEN (CFMAIL_TOKEN or the CLI config's; else the Worker's is
+# kept; else a new one is generated),
+# and --var flags for the plain settings that older config.env files also carry.
+(umask 077; CFG="$cfg" HAS_TOKEN="$has_token" node -e '
+  const fs = require("fs");
+  const SECRETS = ["FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"];
+  const VARS = ["FROM_NAME", "DAILY_SEND_LIMIT", "BLOCKED_ATTACHMENT_EXT"];
+  const out = {}, vars = [];
+  for (const [i, raw] of fs.readFileSync("config.env", "utf8").split("\n").entries()) {
+    const line = raw.replace(/\r$/, "");
+    if (/^\s*(#|$)/.test(line)) continue;
+    const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
+    if (!m) { console.error(`config.env:${i + 1}: cannot parse: ${line}`); process.exit(1); }
+    if (SECRETS.includes(m[1])) out[m[1]] = m[2];
+    else if (VARS.includes(m[1])) {
+      if (m[2]) vars.push(`${m[1]}:${m[2]}`);
+      if (m[2]) console.error(`config.env: ${m[1]} applies to this deploy only; set it in wrangler.jsonc to keep it`);
+    }
+    else { console.error(`config.env:${i + 1}: unknown setting ${m[1]}`); process.exit(1); }
+  }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(out.FROM_ADDRESS ?? "")) { console.error("config.env: FROM_ADDRESS must be set"); process.exit(1); }
+  for (const k of ["TRUSTED_SENDERS", "FORWARD_TO"]) if (!out[k]) out[k] = "none";
+  if (!out.ALLOWED_RECIPIENTS) out.ALLOWED_RECIPIENTS = "anyone";
+  let token = process.env.CFMAIL_TOKEN;
+  if (!token) try { token = JSON.parse(fs.readFileSync(process.env.CFG, "utf8")).token; } catch {}
+  if (token && (token.length < 16 || /change-?me|example|placeholder/i.test(token))) {
+    console.error("The API token in CFMAIL_TOKEN or the CLI config is shorter than 16 characters or a placeholder, and the Worker refuses those.");
+    console.error("Remove the token from the CLI config (a new one is generated, and other machines need it), or set a longer one.");
+    process.exit(1);
+  }
+  if (token) out.API_TOKEN = token;
+  else if (!process.env.HAS_TOKEN) out.API_TOKEN = require("crypto").randomBytes(32).toString("base64url");
+  fs.writeFileSync(process.argv[1], JSON.stringify(out));
+  fs.writeFileSync(process.argv[2], vars.map((v) => v + "\n").join(""));
+' "$tmp/secrets.json" "$tmp/vars")
+vars=()
+while IFS= read -r v; do vars+=(--var "$v"); done < "$tmp/vars"
+
+# D1 + R2 (wrangler resolves the D1 binding by database_name, so no ID is stored in wrangler.jsonc)
+if ! $W d1 info agent-mail --json >/dev/null 2>&1; then
+  $W d1 create agent-mail </dev/null
+fi
+$W d1 migrations apply agent-mail --remote </dev/null
+if ! $W r2 bucket info agent-mail >/dev/null 2>&1; then
+  $W r2 bucket create agent-mail </dev/null
+fi
+
+deploy_out=$($W deploy --secrets-file "$tmp/secrets.json" ${vars[@]+"${vars[@]}"} </dev/null 2>&1) || { echo "$deploy_out"; exit 1; }
+echo "$deploy_out" | grep -E 'workers\.dev|Version ID' || true
+url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' <<<"$deploy_out" | head -1 || true)
+if [ -z "$url" ]; then
+  echo "Could not find a workers.dev URL in the deploy output (is workers.dev enabled for this account?)."
+  echo "Set it manually in $cfg or via CFMAIL_URL."
+  exit 1
+fi
+
+echo
+echo "Deployed: $url"
+if grep -q '"API_TOKEN"' "$tmp/secrets.json"; then
+  mkdir -p "$(dirname "$cfg")"
+  (umask 077; URL="$url" CFG="$cfg" node -e '
+    const fs = require("fs");
+    const { API_TOKEN } = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    fs.writeFileSync(process.env.CFG, JSON.stringify({ url: process.env.URL, token: API_TOKEN }, null, 2) + "\n", { mode: 0o600 });
+  ' "$tmp/secrets.json")
+  chmod 600 "$cfg"
+  echo "CLI config written to $cfg"
+else
+  echo "Kept the Worker's existing API_TOKEN (no local CLI config). The installer below asks for it."
+fi
+echo
+echo "Install the CLI and skill (here or on any machine):  curl -fsSL $url/install | sh"
+echo "Setup checklist:                                      $url"
+echo
+echo "Remaining manual steps (dashboard), unless already done:"
+echo "  1. Email Service > Email Sending > Onboard Domain  (the domain of FROM_ADDRESS)"
+echo "  2. Email Routing > Routing rules > Custom address > Action 'Send to a Worker' > agent-mail"
+echo "     (or set \"addresses\" in wrangler.jsonc and Wrangler creates the rule on deploy)"

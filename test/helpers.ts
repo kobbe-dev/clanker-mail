@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "../src/index";
 
-export const TOKEN = "testtoken";
+export const TOKEN = "testtoken-0123456789";
 export const SELF_ADDR = "claude@agent.example.com";
 
 export interface FakeMail {

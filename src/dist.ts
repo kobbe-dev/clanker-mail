@@ -1,0 +1,86 @@
+// The Worker serves the CLI, the skill and the installer that were bundled with it at deploy time,
+// so a machine's CLI can update itself to exactly match the deployed Worker.
+import CLI from "../cli/cfmail";
+import SKILL from "../skill/email/SKILL.md";
+import INSTALL from "../install.sh";
+
+export { CLI, SKILL };
+
+/** First 12 hex chars of the SHA-256 of the text's UTF-8 bytes. The CLI hashes its own file the same way. */
+async function shortHash(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest).slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+let versions: Promise<{ cli: string; skill: string }> | undefined;
+export function bundleVersions(): Promise<{ cli: string; skill: string }> {
+  return (versions ??= Promise.all([shortHash(CLI), shortHash(SKILL)]).then(([cli, skill]) => ({ cli, skill })));
+}
+
+/** install.sh with this Worker's URL filled in, so it downloads from here and only asks for the token. */
+export function installScript(origin: string): string {
+  return INSTALL.replaceAll("__CFMAIL_WORKER_URL__", origin);
+}
+
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/**
+ * Public setup page. Unauthenticated, so it shows only whether settings are present, never their values.
+ */
+export function setupPage(origin: string, checks: { label: string; ok: boolean; fix: string }[]): string {
+  const ready = checks.every((c) => c.ok);
+  const rows = checks
+    .map(
+      (c) =>
+        `<li class="${c.ok ? "ok" : "todo"}"><span class="mark">${c.ok ? "✓" : "!"}</span><div><b>${esc(c.label)}</b>${
+          c.ok ? "" : `<p>${c.fix}</p>`
+        }</div></li>`,
+    )
+    .join("");
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>agent-mail</title>
+<style>
+:root { --bg:#fbfaf8; --fg:#1d1b18; --muted:#6b665e; --line:#e4e0d9; --code:#f1eee9; --ok:#2f7d4f; --todo:#b25e09; }
+@media (prefers-color-scheme: dark) { :root { --bg:#161513; --fg:#ece9e4; --muted:#9a948a; --line:#2c2a26; --code:#211f1c; --ok:#6cc58f; --todo:#f0a54a; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 ui-sans-serif, system-ui, sans-serif; }
+main { max-width:640px; margin:0 auto; padding:48px 16px; }
+h1 { font-size:22px; margin:0 0 4px; }
+.sub { color:var(--muted); margin:0 0 32px; }
+h2 { font-size:15px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:32px 0 12px; }
+ul { list-style:none; padding:0; margin:0; border-top:1px solid var(--line); }
+li { display:flex; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); }
+li p { margin:4px 0 0; color:var(--muted); font-size:14px; }
+.mark { width:20px; flex:none; font-weight:700; }
+.ok .mark { color:var(--ok); } .todo .mark { color:var(--todo); }
+pre { background:var(--code); padding:12px 14px; border-radius:8px; overflow-x:auto; font-size:14px; margin:0; }
+code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
+p code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:14px; }
+a { color:inherit; }
+</style>
+</head>
+<body>
+<main>
+<h1>agent-mail is running</h1>
+<p class="sub">${ready ? "Configured. Install the CLI on any machine:" : "A few settings are still missing."}</p>
+<h2>Install the CLI and Claude Code skill</h2>
+<pre><code>curl -fsSL ${esc(origin)}/install | sh</code></pre>
+<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. Asks for the API token. The CLI keeps itself in step with this Worker.</p>
+<h2>Settings</h2>
+<ul>${rows}</ul>
+<h2>In the Cloudflare dashboard</h2>
+<ul>
+<li><span class="mark">1</span><div><b>Receiving</b><p>Your domain → <b>Email Routing</b>: enable it, then add a routing rule for the address with the action <b>Send to a Worker</b> → this Worker (or set <code>addresses</code> in <code>wrangler.jsonc</code>).</p></div></li>
+<li><span class="mark">2</span><div><b>Sending</b><p><b>Email Service → Email Sending → Onboard Domain</b> for the domain of the from address. Sending to anyone other than verified addresses needs the Workers Paid plan.</p></div></li>
+</ul>
+<p class="sub" style="margin-top:16px;font-size:14px">Then check with <code>cfmail status</code>, and send it a test mail. Uptime checks: <code>/health</code>.</p>
+</main>
+</body>
+</html>
+`;
+}

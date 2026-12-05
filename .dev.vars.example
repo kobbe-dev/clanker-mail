@@ -1,0 +1,11 @@
+# Secrets. The Deploy to Cloudflare button prompts for these; for local dev, copy to .dev.vars and fill in.
+# API_TOKEN: at least 16 random characters (openssl rand -hex 32). Shorter or placeholder tokens are refused.
+API_TOKEN=
+# The address the agent sends from and receives at.
+FROM_ADDRESS=
+# Your own addresses or @domains, comma-separated. "none" = trust nobody.
+TRUSTED_SENDERS=
+# Who the agent may send to. "anyone" = no restriction; "none" = sending disabled.
+ALLOWED_RECIPIENTS=anyone
+# Optional verified address that gets a copy of every inbound mail. "none" = off.
+FORWARD_TO=none

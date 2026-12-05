@@ -4,10 +4,16 @@
 // Config (first found wins):
 //   env CFMAIL_URL + CFMAIL_TOKEN
 //   ~/.config/cfmail/config.json  {"url": "https://agent-mail.xxx.workers.dev", "token": "..."}
+//
+// The Worker serves the CLI and skill it was deployed with. When an API response says the Worker
+// carries a different version, this file and the installed skill replace themselves with the Worker's
+// copy (see selfUpdate). Off inside a git checkout, or with CFMAIL_NO_UPDATE=1.
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HELP = `cfmail — Claude's email inbox
 
@@ -42,6 +48,7 @@ BODY is the remaining arguments (put -- before them if a word starts with -), --
 --html-file path adds an HTML part. -n defaults to 20; when a list is full it prints how to page.
 --json: compact JSON (untrusted messages carry "_trust":"untrusted"); --json-full: raw server JSON.
 Config: CFMAIL_URL/CFMAIL_TOKEN env vars, or ~/.config/cfmail/config.json {"url","token"}.
+Updates: cfmail and the skill follow the deployed Worker automatically (CFMAIL_NO_UPDATE=1 turns it off).
 `;
 
 // ------------------------------------------------------------ args
@@ -115,6 +122,7 @@ async function api(method, p, body, { raw = false, soft = false } = {}) {
   } catch (e) {
     die(`request failed: ${e.cause?.message ?? e.message}`);
   }
+  await selfUpdate(url, res.headers);
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     try {
@@ -128,6 +136,65 @@ async function api(method, p, body, { raw = false, soft = false } = {}) {
   return res.json();
 }
 
+// ------------------------------------------------------------ self-update
+
+const shortHash = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
+const SELF = fileURLToPath(import.meta.url);
+const skillFile = () =>
+  path.join(process.env.CFMAIL_SKILL_DIR || path.join(os.homedir(), ".claude", "skills", "email"), "SKILL.md");
+
+const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+
+/**
+ * Only plain installed copies are updated. Skipped: the path as installed (`linkPath`: the command as
+ * run, or the configured skill path) or its folder is a symlink; the real file is inside a clone of this
+ * repo (a root holding .git, cli/cfmail and skill/email/SKILL.md), so it is source; or the folder is read-only.
+ */
+function updatable(file, linkPath, depth) {
+  if (!fs.existsSync(file) || isLink(linkPath) || isLink(path.dirname(linkPath))) return false;
+  const real = fs.realpathSync(file);
+  let root = path.dirname(real);
+  for (let i = 1; i < depth; i++) root = path.dirname(root);
+  if (["/.git", "/cli/cfmail", "/skill/email/SKILL.md"].every((f) => fs.existsSync(root + f))) return false;
+  try {
+    fs.accessSync(path.dirname(real), fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let updateChecked = false;
+
+/**
+ * Bring this CLI and the installed skill in step with the copies the Worker serves. Runs at most once
+ * per process. Failures only warn, so a command never fails because of an update.
+ */
+async function selfUpdate(base, headers) {
+  if (updateChecked || /^(1|true|yes)$/i.test(process.env.CFMAIL_NO_UPDATE ?? "")) return;
+  updateChecked = true;
+  const targets = [
+    { name: "cfmail", file: SELF, linkPath: path.resolve(process.argv[1] ?? SELF), depth: 2, want: headers.get("x-cfmail-cli"), route: "/cli", mode: 0o755, check: (t) => t.startsWith("#!/usr/bin/env node") },
+    { name: "skill", file: skillFile(), linkPath: skillFile(), depth: 3, want: headers.get("x-cfmail-skill"), route: "/skill", mode: 0o644, check: (t) => t.startsWith("---") },
+  ];
+  for (const t of targets) {
+    try {
+      if (!t.want || !updatable(t.file, t.linkPath, t.depth)) continue;
+      if (shortHash(fs.readFileSync(t.file)) === t.want) continue;
+      const res = await fetch(base + t.route, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) throw new Error(`GET ${t.route}: HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (shortHash(buf) !== t.want || !t.check(buf.toString("utf8"))) throw new Error(`GET ${t.route}: unexpected content`);
+      const tmp = `${t.file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, buf, { mode: t.mode });
+      fs.renameSync(tmp, t.file);
+      process.stderr.write(`cfmail: updated ${t.name} to match the Worker (${t.want})\n`);
+    } catch (e) {
+      process.stderr.write(`cfmail: could not update ${t.name}: ${e.message}\n`);
+    }
+  }
+}
+
 let statusCache;
 const getStatus = async () => (statusCache ??= await api("GET", "/api/status"));
 
@@ -135,7 +202,7 @@ const getStatus = async () => (statusCache ??= await api("GET", "/api/status"));
 async function requireFeature(feature, what) {
   const s = await getStatus();
   if (!(s.features ?? []).includes(feature)) {
-    die(`the deployed worker is too old for ${what}; redeploy it (cd worker && ./deploy.sh)`);
+    die(`the deployed worker is too old for ${what}; redeploy it (see the README: Update)`);
   }
 }
 
@@ -594,7 +661,7 @@ async function main() {
       console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}`);
       console.log(`send quota: ${s.recipients_24h}/${s.daily_send_limit} recipients in last 24h`);
       console.log(dim(`trusted senders: ${s.trusted_senders.join(", ") || "(none)"}`));
-      console.log(dim(`allowed recipients: ${s.allowed_recipients.join(", ") || "(anyone)"}`));
+      console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
       if (!s.api_version) console.log(dim(`worker predates attachments/forward/trash: redeploy to enable them`));
       return;
     }

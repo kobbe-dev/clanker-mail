@@ -9,38 +9,69 @@ outbound: cfmail → Worker /api/send (bearer token) → env.EMAIL.send() → re
 
 | Path | What |
 |---|---|
-| `worker/` | Worker source (`src/index.ts`), D1 migration, `wrangler.jsonc`, `deploy.sh` |
-| `cli/cfmail` | Zero-dependency Node CLI. Symlinked into `~/.local/bin/cfmail` |
-| `skill/email/SKILL.md` | Claude Code skill. Symlinked into `~/.claude/skills/email` |
+| `src/`, `migrations/`, `wrangler.jsonc` | The Worker (repo root, so the Deploy button can use the repo as is) |
+| `cli/cfmail` | Zero-dependency Node CLI |
+| `skill/email/SKILL.md` | Claude Code skill |
+
+The Worker bundles the CLI, the skill and `install.sh` at deploy time and serves them at `/cli`, `/skill` and `/install`. Every API response carries the bundled versions, and an installed `cfmail` replaces itself and the skill when they differ, so **updating the Worker updates every machine's CLI**.
 
 ## Deploy
 
-1. `cp worker/config.example.env worker/config.env` and fill it in. `config.env` is git-ignored, so your addresses never end up in the repo:
-   - `FROM_ADDRESS`: the address the agent uses. A subdomain such as `claude@agent.yourdomain.com` keeps it away from your main domain's mail and reputation.
-   - `TRUSTED_SENDERS`: your own addresses, for example `you@gmail.com,@yourcompany.com`. Empty means all inbound mail is shown as untrusted.
-   - `ALLOWED_RECIPIENTS`: empty means the agent can send to anyone. Set a list to restrict it.
-   - `DAILY_SEND_LIMIT`, `FROM_NAME`, and `FORWARD_TO` (optional: forward every inbound mail to a verified address you own).
-2. `cd worker && npm install && npx wrangler login && ./deploy.sh`
-   - This creates D1 and R2 (bound by name, so no IDs go into `wrangler.jsonc`), applies the migration, deploys with the values from `config.env` passed as `--var`, generates the API token and writes `~/.config/cfmail/config.json`.
-   - Always redeploy with `./deploy.sh`. A bare `wrangler deploy` resets those vars to the empty defaults in `wrangler.jsonc`.
-3. In the Cloudflare dashboard:
-   - **Email Service → Email Sending → Onboard Domain** for the domain of `FROM_ADDRESS`. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically.
-   - **Email Routing**: enable it on that domain or subdomain, then **Routing rules → custom address → Send to a Worker → `agent-mail`**. A catch-all rule pointing to the Worker also works.
-4. `cfmail status`
+### Option A: Deploy to Cloudflare button
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/agent-mail)
+
+This copies the repo into your GitHub account, creates the D1 database and R2 bucket, and asks for the settings (stored as Worker secrets):
+
+| Setting | |
+|---|---|
+| `API_TOKEN` | At least 16 random characters (`openssl rand -hex 32`); shorter or placeholder values are refused. Keep it: the CLI installer asks for it |
+| `FROM_ADDRESS` | The agent's address. A subdomain such as `claude@agent.yourdomain.com` keeps it away from your main domain's mail and reputation |
+| `TRUSTED_SENDERS` | Your own addresses, for example `you@gmail.com,@yourcompany.com`. `none` = all inbound mail is untrusted |
+| `ALLOWED_RECIPIENTS` | Who the agent may send to. `anyone` = no restriction (still capped by `DAILY_SEND_LIMIT`); `none` = sending disabled |
+| `FORWARD_TO` | Optional copy of every inbound mail to a verified address. `none` to skip |
+
+Then open the Worker's URL (`https://agent-mail.<subdomain>.workers.dev`). It shows a setup checklist and the install command.
+
+### Option B: from a clone
+
+1. `cp config.example.env config.env` and fill it in (same settings as above, git-ignored).
+2. `npx wrangler login && ./deploy.sh`
+
+Upgrading a clone from before the Worker moved to the repo root: run `./deploy.sh` once (it moves `worker/config.env` for you). It turns the old vars into secrets; until then a plain `npm run deploy` would deploy without your settings.
+
+`deploy.sh` creates D1 and R2, applies migrations, deploys with the settings as secrets, keeps or generates the API token, and writes `~/.config/cfmail/config.json`. Because settings are secrets, a plain `npm run deploy` later keeps them.
+
+### Then, in the Cloudflare dashboard (both options)
+
+- **Email Service → Email Sending → Onboard Domain** for the domain of `FROM_ADDRESS`. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically.
+- **Email Routing**: enable it on that domain, then **Routing rules → custom address → Send to a Worker → `agent-mail`**. Or uncomment `"addresses"` in `wrangler.jsonc` and Wrangler creates the rule on every deploy.
+
+The setup page ticks off receiving and sending once the first mail goes each way.
 
 Notes:
 - Email Sending is in **beta**.
 - Sending to arbitrary recipients needs the **Workers Paid** plan. On the Free plan, `send` only reaches verified destination addresses and returns `E_RECIPIENT_PLAN_RESTRICTED` for anyone else.
+- `FROM_NAME`, `DAILY_SEND_LIMIT` and `BLOCKED_ATTACHMENT_EXT` are plain vars: change them in `wrangler.jsonc` so every deploy keeps them.
 
-## Install the CLI and skill on another machine
+## Install the CLI and skill
 
-Needs Node 18+. Nothing to build: this downloads `cfmail` into `~/.local/bin` and the skill into `~/.claude/skills/email`. Run the same command again to update.
+Needs Node 18+. From your Worker (the URL is filled in, so it only asks for the token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh | sh
+curl -fsSL https://agent-mail.<subdomain>.workers.dev/install | sh
 ```
 
-If there's no config yet, the script asks for the Worker URL and the API token (the input is hidden) and writes `~/.config/cfmail/config.json` with mode 600. The token is in that file on the machine you deployed from. Alternatively, set `CFMAIL_URL` and `CFMAIL_TOKEN` in the environment. To pin a version, set `CFMAIL_REF=<tag or commit>`.
+This puts `cfmail` in `~/.local/bin`, the skill in `~/.claude/skills/email`, and writes `~/.config/cfmail/config.json` (mode 600). Alternatively set `CFMAIL_URL` and `CFMAIL_TOKEN` in the environment. The same script also works from GitHub (`https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh`), where it asks for the URL too.
+
+## Update
+
+Update the Worker; the CLI and skill follow on their next run.
+
+- **Deploy button copy:** pull this repo into your copy (`git pull https://github.com/tordrt/agent-mail main && git push`). Workers Builds redeploys on push and applies migrations.
+- **Clone:** `git pull && ./deploy.sh`. Once `./deploy.sh` has run on the current layout, `npm run deploy` works too: settings are secrets and survive it. Before that, a plain `npm run deploy` would deploy without your settings.
+
+Self-update only replaces installed copies: never when the file or its folder is a symlink, inside a clone of this repo, or in a read-only folder. `CFMAIL_NO_UPDATE=1` turns it off. A skill installed with a custom `CFMAIL_SKILL_DIR` is only updated while that variable is set. It checks that the downloaded file's hash matches the version the Worker advertised.
 
 ## Trust model
 
@@ -50,7 +81,7 @@ If there's no config yet, the script asks for the Worker URL and the API token (
 
 ## API
 
-All endpoints need `Authorization: Bearer <API_TOKEN>`.
+`/api/*` endpoints need `Authorization: Bearer <API_TOKEN>`, and their responses carry `x-cfmail-cli` and `x-cfmail-skill` (the bundled versions: first 12 hex chars of the file's SHA-256). Public, unauthenticated: `GET /` (setup checklist, shows only whether settings are present; it used to return plain `ok`, so point uptime checks at `/health`), `/install`, `/cli`, `/skill`, `/health`.
 
 | Method | Path | |
 |---|---|---|
@@ -76,21 +107,19 @@ Trash never refunds send quota: trashed sent mail still counts, and the hourly p
 ## Local dev
 
 ```bash
-cd worker
-printf 'API_TOKEN=devtoken\nTRUSTED_SENDERS=you@example.org\n' > .dev.vars
+cp .dev.vars.example .dev.vars   # then fill in, e.g. API_TOKEN=devtoken-devtoken
 npx wrangler d1 migrations apply agent-mail --local
 npx wrangler dev
 # simulate inbound mail:
 curl -X POST 'localhost:8787/cdn-cgi/handler/email?from=you@example.org&to=claude@agent.example.com' --data-binary @test.eml
-CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken ../cli/cfmail inbox
+CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken-devtoken cli/cfmail inbox
 ```
 
 ## Tests
 
 ```bash
-node --test cli/test/*.test.mjs        # CLI, against a fake API (no dependencies)
-cd worker && npm test                  # Worker, vitest with local D1/R2 (Miniflare)
-cd worker && npm run typecheck
+npm test             # Worker (vitest with local D1/R2 via Miniflare), then the CLI against a fake API
+npm run typecheck
 ```
 
-A newer `cfmail` works against an older Worker. Features that need the newer Worker (attachments, forward, trash) fail with a "redeploy" message.
+A newer `cfmail` works against an older Worker. Features that need the newer Worker (attachments, forward, trash) fail with a "redeploy" message. Installed CLIs normally match the Worker anyway, through self-update.

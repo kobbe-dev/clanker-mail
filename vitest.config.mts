@@ -9,7 +9,7 @@ export default defineConfig(async () => {
         wrangler: { configPath: "./wrangler.jsonc" },
         miniflare: {
           bindings: {
-            API_TOKEN: "testtoken",
+            API_TOKEN: "testtoken-0123456789",
             FROM_ADDRESS: "claude@agent.example.com",
             FROM_NAME: "Claude",
             TRUSTED_SENDERS: "boss@example.org,@trusted.example",
@@ -21,6 +21,6 @@ export default defineConfig(async () => {
         },
       }),
     ],
-    test: { setupFiles: ["./test/apply-migrations.ts"] },
+    test: { include: ["test/**/*.test.ts"], setupFiles: ["./test/apply-migrations.ts"] },
   };
 });

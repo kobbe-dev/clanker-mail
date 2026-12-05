@@ -1,4 +1,5 @@
 import PostalMime, { type Address, type Email } from "postal-mime";
+import { CLI, SKILL, bundleVersions, installScript, setupPage } from "./dist";
 
 export interface Env {
   DB: D1Database;
@@ -69,8 +70,31 @@ function flatten(addrs: Address[] | Address | undefined): { address: string; nam
   }[];
 }
 
+/** A setting's value, with "none" and "-" meaning empty (the Deploy button's prompts may not accept ""). */
+function setting(s: string | undefined): string {
+  const v = (s ?? "").trim();
+  return /^(none|-)$/i.test(v) ? "" : v;
+}
+
 function parseList(s: string | undefined): string[] {
-  return (s ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  return setting(s).split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * ALLOWED_RECIPIENTS: null = anyone (empty, "-", "anyone" or "*"), [] = nobody ("none": sending
+ * disabled), else the list. "none" can't mean "no restriction" here, unlike for the other settings.
+ */
+function allowedRecipients(env: Env): string[] | null {
+  const v = (env.ALLOWED_RECIPIENTS ?? "").trim();
+  if (!v || /^(anyone|\*|-)$/i.test(v)) return null;
+  if (/^none$/i.test(v)) return [];
+  return parseList(v);
+}
+
+/** A token the API accepts: set, and not a short or placeholder value. */
+function tokenUsable(env: Env): boolean {
+  const t = env.API_TOKEN ?? "";
+  return t.length >= 16 && !/change-?me|example|placeholder/i.test(t);
 }
 
 /** Entries are full addresses or "@domain". */
@@ -322,9 +346,10 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
     )
     .run();
 
-  if (env.FORWARD_TO) {
+  const forwardTo = setting(env.FORWARD_TO);
+  if (forwardTo) {
     try {
-      await message.forward(env.FORWARD_TO);
+      await message.forward(forwardTo);
     } catch (e) {
       console.error("forward failed", e);
     }
@@ -520,7 +545,9 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   let threadId: string | null = null;
   let forwardedFrom: string | null = null;
   const headers: Record<string, string> = {};
-  const self = env.FROM_ADDRESS.toLowerCase();
+  const fromAddress = setting(env.FROM_ADDRESS);
+  if (!fromAddress.includes("@")) throw new HttpError(500, "FROM_ADDRESS is not set on the Worker", "NOT_CONFIGURED");
+  const self = fromAddress.toLowerCase();
   const warnings: string[] = [];
 
   let attachments = attachmentsFromBody(body.attachments);
@@ -589,10 +616,13 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   const recipients = to.length + cc.length;
   if (recipients > MAX_RECIPIENTS) throw new HttpError(400, `too many recipients (${recipients} > ${MAX_RECIPIENTS})`);
 
-  const allowed = parseList(env.ALLOWED_RECIPIENTS);
-  if (allowed.length) {
+  const allowed = allowedRecipients(env);
+  if (allowed) {
     const blocked = [...to, ...cc].filter((a) => !matchesList(a, allowed));
-    if (blocked.length) throw new HttpError(403, `recipients not allowed: ${blocked.join(", ")}`, "RECIPIENT_NOT_ALLOWED");
+    if (blocked.length) {
+      const why = allowed.length ? `recipients not allowed: ${blocked.join(", ")}` : "sending is disabled (ALLOWED_RECIPIENTS=none)";
+      throw new HttpError(403, why, "RECIPIENT_NOT_ALLOWED");
+    }
   }
 
   // Reserve the row before sending: quota check and insert are one statement, so concurrent
@@ -640,7 +670,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   let result: EmailSendResult;
   try {
     result = await env.EMAIL.send({
-      from: { email: env.FROM_ADDRESS, name: env.FROM_NAME || "Claude" },
+      from: { email: fromAddress, name: env.FROM_NAME || "Claude" },
       to,
       ...(cc.length ? { cc } : {}),
       subject,
@@ -815,9 +845,10 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       .bind(since)
       .first<Row>();
     return json({
-      address: env.FROM_ADDRESS,
+      address: setting(env.FROM_ADDRESS),
       api_version: API_VERSION,
       features: FEATURES,
+      cli_version: (await bundleVersions()).cli,
       unread: s?.unread ?? 0,
       unread_trusted: s?.unread_trusted ?? 0,
       received: s?.received ?? 0,
@@ -825,7 +856,8 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       recipients_24h: s?.recipients_24h ?? 0,
       daily_send_limit: sendLimit(env),
       trusted_senders: parseList(env.TRUSTED_SENDERS),
-      allowed_recipients: parseList(env.ALLOWED_RECIPIENTS),
+      allowed_recipients: allowedRecipients(env) ?? [],
+      ...(allowedRecipients(env)?.length === 0 ? { sending_disabled: true } : {}),
     });
   }
 
@@ -974,24 +1006,76 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
   throw new HttpError(404, `no route ${method} ${path}`);
 }
 
+// ---------------------------------------------------------------- public routes
+
+/** Unauthenticated: setup page, installer, and the CLI and skill bundled with this Worker. */
+async function handlePublic(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "not found" }, 404);
+  const v = await bundleVersions();
+  const text = (body: string, type: string, extra: Record<string, string> = {}) =>
+    new Response(body, { headers: { "content-type": `${type}; charset=utf-8`, "cache-control": "no-store", ...extra } });
+
+  switch (path) {
+    case "/install":
+      return text(installScript(url.origin), "text/x-shellscript");
+    case "/cli":
+      return text(CLI, "text/javascript", { "x-cfmail-cli": v.cli });
+    case "/skill":
+      return text(SKILL, "text/markdown", { "x-cfmail-skill": v.skill });
+    case "/health":
+      return text("ok\n", "text/plain");
+    case "/": {
+      // Settings checks only: nothing about mail, and no database reads for unauthenticated visitors.
+      const page = setupPage(url.origin, [
+        {
+          label: "API token",
+          ok: tokenUsable(env),
+          fix: "Set the <code>API_TOKEN</code> secret (Worker → Settings → Variables and Secrets) to at least 16 random characters, for example from <code>openssl rand -hex 32</code>. Until then the API refuses every request.",
+        },
+        {
+          label: "From address",
+          ok: setting(env.FROM_ADDRESS).includes("@") && !/@(agent\.)?example\.com$/i.test(setting(env.FROM_ADDRESS)),
+          fix: "Set the <code>FROM_ADDRESS</code> secret, for example <code>claude@agent.yourdomain.com</code>.",
+        },
+      ]);
+      return text(page, "text/html");
+    }
+  }
+  return json({ error: "not found" }, 404);
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/") return new Response("ok\n");
-    if (!url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
+    if (!url.pathname.startsWith("/api/")) return handlePublic(req, env);
 
     const auth = req.headers.get("authorization") ?? "";
     const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (!env.API_TOKEN || !timingSafeEqual(token, env.API_TOKEN)) return json({ error: "unauthorized" }, 401);
-
-    try {
-      return await handleApi(req, env);
-    } catch (e: any) {
-      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
-      if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
-      console.error(e);
-      return json({ error: String(e?.message ?? e) }, 500);
+    if (!tokenUsable(env)) {
+      // Refuses everyone, so saying why leaks nothing usable.
+      return json({ error: "the Worker's API_TOKEN is unset, shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
     }
+    if (!timingSafeEqual(token, env.API_TOKEN)) return json({ error: "unauthorized" }, 401);
+
+    let res: Response;
+    try {
+      res = await handleApi(req, env);
+    } catch (e: any) {
+      if (e instanceof HttpError) res = json({ error: e.message, code: e.code }, e.status);
+      else if (e instanceof SyntaxError) res = json({ error: `bad JSON body: ${e.message}` }, 400);
+      else {
+        console.error(e);
+        res = json({ error: String(e?.message ?? e) }, 500);
+      }
+    }
+    // Lets the CLI notice that the Worker carries a different CLI or skill, and update itself
+    // (on errors too, so a command the old CLI gets wrong still triggers the update).
+    const v = await bundleVersions();
+    res.headers.set("x-cfmail-cli", v.cli);
+    res.headers.set("x-cfmail-skill", v.skill);
+    return res;
   },
 
   async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
