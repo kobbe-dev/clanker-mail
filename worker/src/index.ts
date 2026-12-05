@@ -11,11 +11,19 @@ export interface Env {
   ALLOWED_RECIPIENTS: string;
   DAILY_SEND_LIMIT: string;
   FORWARD_TO: string;
+  BLOCKED_ATTACHMENT_EXT?: string;
 }
 
 const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
-  date, created_at, is_read, archived, trusted, attachments`;
+  date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from`;
+const API_VERSION = 2;
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk"];
+const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
+// Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
+const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
+const DEFAULT_BLOCKED_EXT = "exe,bat,cmd,scr,vbs,js,msi,ps1";
+const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 // ---------------------------------------------------------------- helpers
 
@@ -71,22 +79,100 @@ function matchesList(addr: string, list: string[]): boolean {
   return list.some((e) => (e.startsWith("@") ? a.endsWith(e) : a === e));
 }
 
-function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
-    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/[ \t]+\n/g, "\n")
+// Built from code points so the source stays plain ASCII.
+const cls = (...ranges: [number, number?][]) =>
+  ranges.map(([a, b]) => String.fromCharCode(a) + (b ? "-" + String.fromCharCode(b) : "")).join("");
+// Zero-width chars, joiners, BOM, soft hyphen, combining grapheme joiner: marketing-mail padding.
+const INV = cls([0x200b, 0x200f], [0x2060, 0x2064], [0xfeff], [0x034f], [0x00ad], [0x180e]);
+// Starts only at an invisible character, so the scan stays linear even on huge runs of spaces.
+const INV_RUN = new RegExp(`[${INV}](?:[ \\t]*[${INV}])*`, "g");
+const ODD_SPACE = new RegExp(`[${cls([0x00a0], [0x2007], [0x202f])}]`, "g");
+const JOINERS = [0x200c, 0x200d].map((c) => String.fromCharCode(c));
+const isBlank = (c: string | undefined) => c === " " || c === "\t";
+
+/**
+ * Remove invisible padding without touching ordinary whitespace. Odd spaces become plain spaces one for one
+ * (indentation and alignment survive). A lone joiner between visible characters (emoji sequences, Persian/Indic
+ * text) stays. A padding run and the blanks around it become one space between words, or nothing at a line end;
+ * indentation in front of a run is kept.
+ */
+function stripPadding(text: string): string {
+  const t = text.replace(ODD_SPACE, " ");
+  let out = "";
+  let last = 0;
+  const re = new RegExp(INV_RUN.source, "g");
+  for (let m = re.exec(t); m; m = re.exec(t)) {
+    const runStart = m.index;
+    const runEnd = runStart + m[0].length;
+    const prev = runStart > 0 ? t[runStart - 1] : "\n";
+    const next = runEnd < t.length ? t[runEnd] : "\n";
+    if (JOINERS.includes(m[0]) && !/\s/.test(prev) && !/\s/.test(next)) continue;
+    let start = runStart;
+    let end = runEnd;
+    while (start > last && isBlank(t[start - 1])) start--;
+    while (end < t.length && isBlank(t[end])) end++;
+    const lineStart = start === 0 || t[start - 1] === "\n";
+    const lineEnd = end === t.length || t[end] === "\n";
+    if (lineStart) start = runStart; // keep the indentation
+    const blank = start < runStart || end > runEnd || /[ \t]/.test(m[0]);
+    out += t.slice(last, start) + (blank && !lineStart && !lineEnd ? " " : "");
+    last = end;
+    re.lastIndex = end;
+  }
+  return out + t.slice(last);
+}
+
+/** Plain-text part as sent: padding removed, trailing blanks trimmed, blank-line walls collapsed. Keeps indentation. */
+function cleanPlain(text: string): string {
+  return stripPadding(text.replace(/\r\n?/g, "\n"))
+    .split("\n")
+    .map((l) => l.trimEnd()) // not /[ \t]+$/gm: that regex is quadratic on long runs of spaces
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+/, "")
+    .trimEnd();
+}
+
+/** Text derived from HTML: also collapse blank runs and trim every line (HTML whitespace carries no meaning). */
+function cleanText(text: string): string {
+  return stripPadding(text.replace(/\r\n?/g, "\n"))
+    .replace(/[ \t]+/g, " ")
+    .split("\n")
+    .map((l) => l.trim())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+function decodeEntities(s: string): string {
+  const cp = (n: number) => (Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "");
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => cp(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => cp(parseInt(d, 10)))
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&(zwnj|zwj|shy);/gi, "")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&"); // last, so "&amp;lt;" stays "&lt;"
+}
+
+function htmlToText(html: string): string {
+  return cleanText(
+    decodeEntities(
+      html
+        .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(p|div|tr|li|h[1-6])>/gi, "\n")
+        .replace(/<a\s[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, "$2 ($1)")
+        .replace(/<[^>]+>/g, ""),
+    ),
+  );
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
 function snippetOf(text: string): string {
@@ -184,8 +270,8 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const threadId =
     (await findThread(env, [...new Set([inReplyTo, ...refs].filter(Boolean) as string[])], fromAddr, subject)) ?? id;
 
-  let text = parsed.text ?? "";
-  if (!text.trim() && parsed.html) text = htmlToText(parsed.html);
+  let text = cleanPlain(parsed.text ?? "");
+  if (!text && parsed.html) text = htmlToText(parsed.html);
   if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT) + "\n\n[truncated — fetch raw for full message]";
 
   const puts: Promise<unknown>[] = [env.BUCKET.put(`raw/${id}.eml`, raw)];
@@ -247,6 +333,12 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
 
 // ---------------------------------------------------------------- outbound
 
+interface AttachmentIn {
+  filename?: string;
+  type?: string;
+  content_b64?: string;
+}
+
 interface SendBody {
   to?: string | string[];
   cc?: string | string[];
@@ -255,6 +347,15 @@ interface SendBody {
   html?: string;
   reply_to_id?: string; // our message id to reply to
   reply_all?: boolean;
+  forward_id?: string; // our message id to forward
+  include_attachments?: boolean; // forward only, default true
+  attachments?: AttachmentIn[];
+}
+
+interface OutAttachment {
+  filename: string;
+  type: string;
+  content: Uint8Array;
 }
 
 type Row = Record<string, any>;
@@ -286,13 +387,171 @@ function sendLimit(env: Env): number {
 
 const MAX_RECIPIENTS = 50; // Cloudflare Email Sending per-message limit
 
+function extOf(filename: string): string {
+  const i = filename.lastIndexOf(".");
+  return i > 0 ? filename.slice(i + 1).toLowerCase() : "";
+}
+
+function decodeBase64(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new HttpError(400, "attachment content_b64 is not valid base64", "BAD_ATTACHMENT");
+  let bin: string;
+  try {
+    bin = atob(clean);
+  } catch {
+    throw new HttpError(400, "attachment content_b64 is not valid base64", "BAD_ATTACHMENT");
+  }
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/** Check count, total size, names and blocked extensions. Throws HttpError. */
+function checkAttachments(env: Env, atts: OutAttachment[], tooLargeCode = "ATTACHMENTS_TOO_LARGE"): void {
+  if (atts.length > MAX_ATTACHMENTS) {
+    throw new HttpError(400, `too many attachments (${atts.length} > ${MAX_ATTACHMENTS})`, "TOO_MANY_ATTACHMENTS");
+  }
+  const total = atts.reduce((n, a) => n + a.content.byteLength, 0);
+  if (total > MAX_ATTACH_BYTES) {
+    const hint = tooLargeCode === "FORWARD_TOO_LARGE" ? "; retry with include_attachments=false" : "";
+    throw new HttpError(413, `attachments total ${total} bytes > ${MAX_ATTACH_BYTES}${hint}`, tooLargeCode);
+  }
+  const blocked = parseList(env.BLOCKED_ATTACHMENT_EXT ?? DEFAULT_BLOCKED_EXT).map((e) => e.replace(/^\./, ""));
+  for (const a of atts) {
+    if (!a.filename || a.filename.length > 200 || /[\/\\]/.test(a.filename) || /[\x00-\x1f]/.test(a.filename)) {
+      throw new HttpError(400, `bad attachment filename ${JSON.stringify(a.filename)}`, "BAD_ATTACHMENT");
+    }
+    if (blocked.includes(extOf(a.filename))) {
+      throw new HttpError(400, `attachment type .${extOf(a.filename)} is blocked`, "ATTACHMENT_TYPE_BLOCKED");
+    }
+  }
+}
+
+function attachmentsFromBody(list: unknown): OutAttachment[] {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw new HttpError(400, "'attachments' must be an array");
+  if (list.length > MAX_ATTACHMENTS) {
+    throw new HttpError(400, `too many attachments (${list.length} > ${MAX_ATTACHMENTS})`, "TOO_MANY_ATTACHMENTS");
+  }
+  // Reject oversized payloads before decoding them.
+  const estimate = list.reduce((n: number, a: AttachmentIn) => n + Math.floor(String(a?.content_b64 ?? "").length * 0.75), 0);
+  if (estimate > MAX_ATTACH_BYTES + 3 * list.length) {
+    throw new HttpError(413, `attachments total ~${estimate} bytes > ${MAX_ATTACH_BYTES}`, "ATTACHMENTS_TOO_LARGE");
+  }
+  return list.map((a: AttachmentIn) => {
+    if (typeof a?.content_b64 !== "string") throw new HttpError(400, "attachment needs content_b64", "BAD_ATTACHMENT");
+    return {
+      filename: String(a.filename ?? ""),
+      type: (a.type && String(a.type).trim()) || "application/octet-stream",
+      content: decodeBase64(a.content_b64),
+    };
+  });
+}
+
+function fwdSubject(subject: string): string {
+  return /^\s*fwd?\s*:/i.test(subject) ? subject : `Fwd: ${subject}`;
+}
+
+/** Build text/html/attachments for forwarding one of our stored messages. */
+async function buildForward(
+  env: Env,
+  orig: Row,
+  note: string,
+  noteHtml: string | undefined,
+  includeAttachments: boolean,
+): Promise<{ text: string; html?: string; attachments: OutAttachment[]; warnings: string[] }> {
+  const from = orig.from_name ? `${orig.from_name} <${orig.from_addr}>` : orig.from_addr;
+  const to = (JSON.parse(orig.to_addrs) as string[]).join(", ");
+  const cc = (JSON.parse(orig.cc_addrs) as string[]).join(", ");
+  const head = [
+    "---------- Forwarded message ----------",
+    `From: ${from}`,
+    `Date: ${orig.date}`,
+    `Subject: ${orig.subject}`,
+    `To: ${to}`,
+    ...(cc ? [`Cc: ${cc}`] : []),
+  ];
+  // A note given only as HTML still needs a text version, or text-only clients would never see it.
+  const textNote = note || (noteHtml ? htmlToText(noteHtml) : "");
+  const text = `${textNote ? textNote + "\n\n" : ""}${head.join("\n")}\n\n${orig.text_body}`;
+
+  let html: string | undefined;
+  const htmlObj = orig.has_html ? await env.BUCKET.get(`html/${orig.id}.html`) : null;
+  if (htmlObj || noteHtml) {
+    const noteBlock = noteHtml ?? (note ? `<p>${escapeHtml(note).replace(/\n/g, "<br>")}</p>` : "");
+    const quoted = htmlObj ? await htmlObj.text() : escapeHtml(orig.text_body).replace(/\n/g, "<br>");
+    html = `${noteBlock}<p>${head.map(escapeHtml).join("<br>")}</p><blockquote>${quoted}</blockquote>`;
+  }
+
+  const attachments: OutAttachment[] = [];
+  const warnings: string[] = [];
+  if (includeAttachments) {
+    const meta = JSON.parse(orig.attachments || "[]") as { filename: string; mime: string; size: number }[];
+    const total = meta.reduce((n, a) => n + (a.size || 0), 0);
+    if (total > MAX_ATTACH_BYTES) {
+      throw new HttpError(
+        413,
+        `original attachments total ${total} bytes > ${MAX_ATTACH_BYTES}; retry with include_attachments=false`,
+        "FORWARD_TOO_LARGE",
+      );
+    }
+    for (let i = 0; i < meta.length; i++) {
+      const obj = await env.BUCKET.get(`att/${orig.id}/${i}`);
+      if (!obj) {
+        warnings.push(`attachment ${i} (${meta[i].filename}) is missing from storage and was not forwarded`);
+        continue;
+      }
+      attachments.push({
+        filename: (meta[i].filename || `attachment-${i}`).replace(/[\/\\]/g, "_"),
+        type: meta[i].mime || obj.httpMetadata?.contentType || "application/octet-stream",
+        content: new Uint8Array(await obj.arrayBuffer()),
+      });
+    }
+  }
+  return { text, html, attachments, warnings };
+}
+
 async function handleSend(env: Env, body: SendBody): Promise<Response> {
   let to = asList(body.to);
   let cc = asList(body.cc);
   let subject = body.subject ?? "";
+  let text = body.text;
+  let html = body.html;
   let threadId: string | null = null;
+  let forwardedFrom: string | null = null;
   const headers: Record<string, string> = {};
   const self = env.FROM_ADDRESS.toLowerCase();
+  const warnings: string[] = [];
+
+  let attachments = attachmentsFromBody(body.attachments);
+
+  if (body.reply_to_id && body.forward_id) throw new HttpError(400, "use either reply_to_id or forward_id, not both");
+
+  if (body.forward_id) {
+    const orig = await getMessage(env, body.forward_id);
+    if (!to.length) throw new HttpError(400, "missing 'to'");
+    forwardedFrom = orig.id;
+    if (!subject) subject = fwdSubject(orig.subject || "");
+    const fwd = await buildForward(env, orig, body.text ?? "", body.html, body.include_attachments !== false);
+    text = fwd.text;
+    html = fwd.html;
+    warnings.push(...fwd.warnings);
+    if (fwd.attachments.length) {
+      // Attachments copied from inbound mail can fail our own checks; say how to forward without them.
+      try {
+        checkAttachments(env, fwd.attachments, "FORWARD_TOO_LARGE");
+      } catch (e) {
+        if (e instanceof HttpError && e.code !== "FORWARD_TOO_LARGE") {
+          throw new HttpError(e.status, `${e.message} in the forwarded message; retry with include_attachments=false`, e.code);
+        }
+        throw e;
+      }
+    }
+    attachments = [...fwd.attachments, ...attachments];
+    checkAttachments(env, attachments, fwd.attachments.length ? "FORWARD_TOO_LARGE" : "ATTACHMENTS_TOO_LARGE");
+  } else {
+    checkAttachments(env, attachments);
+  }
 
   if (body.reply_to_id) {
     const orig = await getMessage(env, body.reply_to_id);
@@ -326,7 +585,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
 
   if (!to.length) throw new HttpError(400, "missing 'to'");
   if (!subject) throw new HttpError(400, "missing 'subject'");
-  if (!body.text && !body.html) throw new HttpError(400, "missing 'text' or 'html'");
+  if (!text && !html) throw new HttpError(400, "missing 'text' or 'html'");
   const recipients = to.length + cc.length;
   if (recipients > MAX_RECIPIENTS) throw new HttpError(400, `too many recipients (${recipients} > ${MAX_RECIPIENTS})`);
 
@@ -342,11 +601,13 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   const now = new Date().toISOString();
   const since = new Date(Date.now() - 86_400_000).toISOString();
   const limit = sendLimit(env);
-  const text = body.text ?? htmlToText(body.html ?? "");
+  const storedText = text ?? htmlToText(html ?? "");
+  const attMeta = attachments.map((a) => ({ filename: a.filename, mime: a.type, size: a.content.byteLength }));
   const reserved = await env.DB.prepare(
     `INSERT INTO messages (id, direction, in_reply_to, refs, thread_id, from_addr, from_name, to_addrs, cc_addrs,
-      subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count)
-     SELECT ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?
+      subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count, attachments,
+      forwarded_from)
+     SELECT ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?
      WHERE (SELECT COALESCE(SUM(recipient_count), 0) FROM messages WHERE direction = 'out' AND created_at > ?) + ? <= ?`,
   )
     .bind(
@@ -359,12 +620,14 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
       JSON.stringify(to),
       JSON.stringify(cc),
       subject,
-      text,
-      body.html ? 1 : 0,
-      snippetOf(text),
+      storedText,
+      html ? 1 : 0,
+      snippetOf(storedText),
       now,
       now,
       recipients,
+      JSON.stringify(attMeta),
+      forwardedFrom,
       since,
       recipients,
       limit,
@@ -381,9 +644,19 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
       to,
       ...(cc.length ? { cc } : {}),
       subject,
-      ...(body.text ? { text: body.text } : {}),
-      ...(body.html ? { html: body.html } : {}),
+      ...(text ? { text } : {}),
+      ...(html ? { html } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
+      ...(attachments.length
+        ? {
+            attachments: attachments.map((a) => ({
+              disposition: "attachment" as const,
+              filename: a.filename,
+              type: a.type,
+              content: a.content,
+            })),
+          }
+        : {}),
     });
   } catch (e: any) {
     await env.DB.prepare(`DELETE FROM messages WHERE id = ?`)
@@ -395,16 +668,35 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
 
   // The mail is out. From here on, never report failure — a retry would send it twice.
   const messageId = normMsgId(result.messageId);
-  let warning: string | undefined;
   try {
     await env.DB.prepare(`UPDATE messages SET message_id = ? WHERE id = ?`).bind(messageId, id).run();
-    if (body.html) await env.BUCKET.put(`html/${id}.html`, body.html);
+    const puts: Promise<unknown>[] = [];
+    if (html) puts.push(env.BUCKET.put(`html/${id}.html`, html));
+    attachments.forEach((a, i) =>
+      puts.push(
+        env.BUCKET.put(`att/${id}/${i}`, a.content, {
+          httpMetadata: { contentType: a.type },
+          customMetadata: { filename: a.filename },
+        }),
+      ),
+    );
+    await Promise.all(puts);
   } catch (e: any) {
     console.error("post-send bookkeeping failed", e);
-    warning = `sent, but storing it failed: ${e?.message ?? e}`;
+    warnings.push(`sent, but storing it failed: ${e?.message ?? e}`);
   }
 
-  return json({ id, thread_id: threadId ?? id, message_id: messageId, to, cc, subject, ...(warning ? { warning } : {}) });
+  return json({
+    id,
+    thread_id: threadId ?? id,
+    message_id: messageId,
+    to,
+    cc,
+    subject,
+    attachments: attachments.length,
+    ...(forwardedFrom ? { forwarded_from: forwardedFrom } : {}),
+    ...(warnings.length ? { warning: warnings.join("; ") } : {}),
+  });
 }
 
 // ---------------------------------------------------------------- API
@@ -417,6 +709,92 @@ function decodeRow(r: Row): Row {
   return r;
 }
 
+function parseCursor(v: string): [string, string] {
+  const i = v.lastIndexOf("|");
+  if (i <= 0 || i === v.length - 1) throw new HttpError(400, `bad cursor '${v}' (expected <created_at>|<id>)`);
+  return [v.slice(0, i), v.slice(i + 1)];
+}
+
+const BULK_MAX = 500;
+const BULK_CHUNK = 90; // D1 allows 100 bound parameters per statement
+
+async function handleBulk(env: Env, body: any): Promise<Response> {
+  const ids = body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.some((x: unknown) => typeof x !== "string" || !x)) {
+    throw new HttpError(400, "'ids' must be a non-empty array of message ids");
+  }
+  const unique = [...new Set(ids as string[])];
+  if (unique.length > BULK_MAX) throw new HttpError(400, `too many ids (${unique.length} > ${BULK_MAX})`);
+  const set = body?.set ?? {};
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  if (typeof set.is_read === "boolean") (sets.push("is_read = ?"), binds.push(set.is_read ? 1 : 0));
+  if (typeof set.archived === "boolean") (sets.push("archived = ?"), binds.push(set.archived ? 1 : 0));
+  if (typeof set.deleted === "boolean") {
+    if (set.deleted) (sets.push("deleted_at = COALESCE(deleted_at, ?)"), binds.push(new Date().toISOString()));
+    else sets.push("deleted_at = NULL");
+  }
+  if (!sets.length) throw new HttpError(400, "nothing to update (set.is_read, set.archived, set.deleted)");
+
+  const found = new Set<string>();
+  let updated = 0;
+  for (let i = 0; i < unique.length; i += BULK_CHUNK) {
+    const chunk = unique.slice(i, i + BULK_CHUNK);
+    const ph = chunk.map(() => "?").join(",");
+    const [existing, res] = await env.DB.batch([
+      env.DB.prepare(`SELECT id FROM messages WHERE id IN (${ph})`).bind(...chunk),
+      env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id IN (${ph})`).bind(...binds, ...chunk),
+    ]);
+    for (const r of existing.results as { id: string }[]) found.add(r.id);
+    updated += res.meta.changes ?? 0;
+  }
+  return json({ updated, missing: unique.filter((x) => !found.has(x)) });
+}
+
+/** Permanently drop content of messages that have been in the trash for 30+ days. */
+async function purgeTrash(env: Env, now = Date.now()): Promise<number> {
+  const cutoff = new Date(now - TRASH_RETENTION_MS).toISOString();
+  // Small batches: each row costs a few R2/D1 subrequests, and a Worker invocation has a subrequest cap. The cron
+  // runs hourly, so a large backlog still clears within a day or two.
+  // Outbound rows stay (the send quota sums them) but lose their body; skip ones already blanked.
+  const rows = await env.DB.prepare(
+    `SELECT id, direction FROM messages
+     WHERE deleted_at IS NOT NULL AND deleted_at < ? AND (direction = 'in' OR text_body != '' OR snippet != ''
+       OR has_html = 1 OR attachments != '[]')
+     ORDER BY RANDOM() -- rows that keep failing must not starve the rest
+     LIMIT 50`,
+  )
+    .bind(cutoff)
+    .all<{ id: string; direction: string }>();
+  let purged = 0;
+  for (const r of rows.results) {
+    // One row that keeps failing must not block the rest of the batch.
+    try {
+      const keys = [`raw/${r.id}.eml`, `html/${r.id}.html`];
+      let cursor: string | undefined;
+      do {
+        const listed = await env.BUCKET.list({ prefix: `att/${r.id}/`, cursor });
+        keys.push(...listed.objects.map((o) => o.key));
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+      await env.BUCKET.delete(keys);
+      if (r.direction === "in") {
+        await env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(r.id).run();
+      } else {
+        await env.DB.prepare(
+          `UPDATE messages SET text_body = '', snippet = '', has_html = 0, attachments = '[]' WHERE id = ?`,
+        )
+          .bind(r.id)
+          .run();
+      }
+      purged++;
+    } catch (e) {
+      console.error(`trash purge failed for ${r.id}`, e);
+    }
+  }
+  return purged;
+}
+
 async function handleApi(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
@@ -427,10 +805,10 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
     const since = new Date(Date.now() - 86_400_000).toISOString();
     const s = await env.DB.prepare(
       `SELECT
-        SUM(direction = 'in' AND is_read = 0 AND archived = 0) AS unread,
-        SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND trusted = 1) AS unread_trusted,
-        SUM(direction = 'in') AS received,
-        SUM(direction = 'out') AS sent,
+        SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
+        SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL AND trusted = 1) AS unread_trusted,
+        SUM(direction = 'in' AND deleted_at IS NULL) AS received,
+        SUM(direction = 'out' AND deleted_at IS NULL) AS sent,
         SUM(CASE WHEN direction = 'out' AND created_at > ? THEN recipient_count ELSE 0 END) AS recipients_24h
        FROM messages`,
     )
@@ -438,6 +816,8 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       .first<Row>();
     return json({
       address: env.FROM_ADDRESS,
+      api_version: API_VERSION,
+      features: FEATURES,
       unread: s?.unread ?? 0,
       unread_trusted: s?.unread_trusted ?? 0,
       received: s?.received ?? 0,
@@ -452,38 +832,75 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
   if (path === "/api/messages" && method === "GET") {
     const where: string[] = [];
     const binds: unknown[] = [];
-    const folder = url.searchParams.get("folder") ?? "inbox";
+    const p = url.searchParams;
+    const folder = p.get("folder") ?? "inbox";
+    if (folder === "trash") where.push(`deleted_at IS NOT NULL`);
+    else where.push(`deleted_at IS NULL`);
     if (folder === "inbox") where.push(`direction = 'in' AND archived = 0`);
     else if (folder === "sent") where.push(`direction = 'out'`);
     else if (folder === "archived") where.push(`archived = 1`);
-    else if (folder !== "all") throw new HttpError(400, `unknown folder ${folder}`);
-    if (url.searchParams.get("unread") === "1") where.push(`is_read = 0`);
-    if (url.searchParams.get("trusted") === "1") where.push(`trusted = 1`);
-    const q = url.searchParams.get("q");
+    else if (folder !== "all" && folder !== "trash") throw new HttpError(400, `unknown folder ${folder}`);
+    if (p.get("unread") === "1") where.push(`is_read = 0`);
+    if (p.get("trusted") === "1") where.push(`trusted = 1`);
+    if (p.get("has_attachment") === "1") where.push(`attachments != '[]'`);
+    const q = p.get("q");
     if (q) {
       const like = `%${likeEscape(q)}%`;
       where.push(`(subject LIKE ? ESCAPE '\\' OR from_addr LIKE ? ESCAPE '\\' OR from_name LIKE ? ESCAPE '\\'
         OR text_body LIKE ? ESCAPE '\\' OR to_addrs LIKE ? ESCAPE '\\')`);
       binds.push(like, like, like, like, like);
     }
-    const before = url.searchParams.get("before");
-    if (before) {
+    const from = p.get("from");
+    if (from) {
+      where.push(`from_addr LIKE ? ESCAPE '\\'`);
+      binds.push(`%${likeEscape(from.toLowerCase())}%`);
+    }
+    const subject = p.get("subject");
+    if (subject) {
+      where.push(`subject LIKE ? ESCAPE '\\'`);
+      binds.push(`%${likeEscape(subject)}%`);
+    }
+    const since = p.get("since");
+    if (since) {
+      where.push(`created_at > ?`);
+      binds.push(since);
+    }
+    const cursor = p.get("cursor");
+    const before = p.get("before");
+    if (cursor) {
+      // Takes precedence over `before`; (created_at, id) keeps same-millisecond rows from being skipped.
+      const [at, id] = parseCursor(cursor);
+      where.push(`(created_at < ? OR (created_at = ? AND id < ?))`);
+      binds.push(at, at, id);
+    } else if (before) {
       where.push(`created_at < ?`);
       binds.push(before);
     }
-    const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") ?? "20", 10) || 20, 1), 200);
-    const sql = `SELECT ${LIST_COLUMNS} FROM messages ${where.length ? "WHERE " + where.join(" AND ") : ""}
-      ORDER BY created_at DESC LIMIT ?`;
+    const limit = Math.min(Math.max(parseInt(p.get("limit") ?? "20", 10) || 20, 1), 200);
+    const sql = `SELECT ${LIST_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
+      ORDER BY created_at DESC, id DESC LIMIT ?`;
     const rows = await env.DB.prepare(sql).bind(...binds, limit).all<Row>();
-    return json({ messages: rows.results.map(decodeRow) });
+    const messages = rows.results.map(decodeRow);
+    const last = messages[messages.length - 1];
+    return json({
+      messages,
+      ...(messages.length === limit && last ? { next_cursor: `${last.created_at}|${last.id}` } : {}),
+    });
   }
 
   if (path === "/api/send" && method === "POST") {
     return handleSend(env, (await req.json()) as SendBody);
   }
 
+  if (path === "/api/messages/bulk" && method === "POST") {
+    return handleBulk(env, await req.json());
+  }
+
   if (parts[1] === "threads" && parts.length === 3 && method === "GET") {
-    const rows = await env.DB.prepare(`SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at ASC`)
+    const deleted = url.searchParams.get("include_deleted") === "1" ? "" : " AND deleted_at IS NULL";
+    const rows = await env.DB.prepare(
+      `SELECT * FROM messages WHERE thread_id = ?${deleted} ORDER BY created_at ASC, id ASC`,
+    )
       .bind(parts[2])
       .all<Row>();
     if (!rows.results.length) throw new HttpError(404, `no thread ${parts[2]}`);
@@ -503,14 +920,27 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       return json(decodeRow(row));
     }
 
+    if (!sub && method === "DELETE") {
+      // Soft delete only: the row stays (outbound rows count toward the send quota), purged after 30 days.
+      await getMessage(env, id);
+      await env.DB.prepare(`UPDATE messages SET deleted_at = COALESCE(deleted_at, ?) WHERE id = ?`)
+        .bind(new Date().toISOString(), id)
+        .run();
+      return json(decodeRow(await getMessage(env, id)));
+    }
+
     if (!sub && method === "PATCH") {
       await getMessage(env, id);
-      const body = (await req.json()) as { is_read?: boolean; archived?: boolean };
+      const body = (await req.json()) as { is_read?: boolean; archived?: boolean; deleted?: boolean };
       const sets: string[] = [];
       const binds: unknown[] = [];
       if (typeof body.is_read === "boolean") (sets.push("is_read = ?"), binds.push(body.is_read ? 1 : 0));
       if (typeof body.archived === "boolean") (sets.push("archived = ?"), binds.push(body.archived ? 1 : 0));
-      if (!sets.length) throw new HttpError(400, "nothing to update (is_read, archived)");
+      if (typeof body.deleted === "boolean") {
+        if (body.deleted) (sets.push("deleted_at = COALESCE(deleted_at, ?)"), binds.push(new Date().toISOString()));
+        else sets.push("deleted_at = NULL");
+      }
+      if (!sets.length) throw new HttpError(400, "nothing to update (is_read, archived, deleted)");
       await env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id).run();
       return json(decodeRow(await getMessage(env, id)));
     }
@@ -558,6 +988,7 @@ export default {
       return await handleApi(req, env);
     } catch (e: any) {
       if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
+      if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
       console.error(e);
       return json({ error: String(e?.message ?? e) }, 500);
     }
@@ -566,5 +997,14 @@ export default {
   async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
     // Throwing here makes Email Routing return a 4xx so the sender retries.
     await handleInbound(message, env);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      purgeTrash(env).then(
+        (n) => n && console.log(`purged ${n} trashed message(s)`),
+        (e) => console.error("trash purge failed", e),
+      ),
+    );
   },
 } satisfies ExportedHandler<Env>;

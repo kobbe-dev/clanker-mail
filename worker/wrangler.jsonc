@@ -21,10 +21,15 @@
     // Max outbound recipients (to + cc, summed over messages) per rolling 24h.
     "DAILY_SEND_LIMIT": "50",
     // Optional: forward a copy of every inbound mail to a verified human address.
-    "FORWARD_TO": ""
+    "FORWARD_TO": "",
+    // Attachment extensions the Worker refuses to send (comma-separated, no dots).
+    "BLOCKED_ATTACHMENT_EXT": "exe,bat,cmd,scr,vbs,js,msi,ps1"
   },
 
   "send_email": [{ "name": "EMAIL" }],
+
+  // Hourly purge (50 rows per run) of messages that have been in the trash for 30+ days.
+  "triggers": { "crons": ["17 * * * *"] },
 
   "d1_databases": [
     {

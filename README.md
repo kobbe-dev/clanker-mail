@@ -54,13 +54,24 @@ All endpoints need `Authorization: Bearer <API_TOKEN>`.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | Address, unread counts, quota |
-| GET | `/api/messages?folder=inbox\|sent\|archived\|all&unread=1&trusted=1&q=&limit=&before=` | List |
-| GET | `/api/messages/:id[?peek=1]` | Full message (marks it read) |
-| PATCH | `/api/messages/:id` | `{is_read?, archived?}` |
+| GET | `/api/status` | Address, unread counts, quota, `api_version`, `features` |
+| GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
+| GET | `/api/messages/:id[?peek=1]` | Full message (marks it read unless `peek=1`) |
+| PATCH | `/api/messages/:id` | `{is_read?, archived?, deleted?}` |
+| DELETE | `/api/messages/:id` | Move to trash (soft delete; purged after 30 days) |
+| POST | `/api/messages/bulk` | `{ids: [...≤500], set: {is_read?, archived?, deleted?}}` → `{updated, missing}` |
 | GET | `/api/messages/:id/raw` · `/html` · `/attachments/:n` | Raw content |
-| GET | `/api/threads/:thread_id` | Conversation |
-| POST | `/api/send` | `{to, cc?, subject, text?, html?}` or `{reply_to_id, reply_all?, text}` |
+| GET | `/api/threads/:thread_id[?include_deleted=1]` | Conversation |
+| POST | `/api/send` | `{to, cc?, subject, text?, html?, attachments?}`, `{reply_to_id, reply_all?, text}` or `{forward_id, to, text?, include_attachments?}` |
+
+Attachments are `[{filename, type?, content_b64}]`: at most 32 and 18 MiB in total, so the message stays under Email Sending's 25 MiB limit. Extensions in `BLOCKED_ATTACHMENT_EXT` are refused. Error codes:
+- `TOO_MANY_ATTACHMENTS`
+- `ATTACHMENTS_TOO_LARGE`
+- `FORWARD_TOO_LARGE` (retry with `include_attachments: false`)
+- `ATTACHMENT_TYPE_BLOCKED`
+- `BAD_ATTACHMENT`
+
+Trash never refunds send quota: trashed sent mail still counts, and the hourly purge keeps sent rows without their body.
 
 ## Local dev
 
@@ -73,3 +84,13 @@ npx wrangler dev
 curl -X POST 'localhost:8787/cdn-cgi/handler/email?from=you@example.org&to=claude@agent.example.com' --data-binary @test.eml
 CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken ../cli/cfmail inbox
 ```
+
+## Tests
+
+```bash
+node --test cli/test/*.test.mjs        # CLI, against a fake API (no dependencies)
+cd worker && npm test                  # Worker, vitest with local D1/R2 (Miniflare)
+cd worker && npm run typecheck
+```
+
+A newer `cfmail` works against an older Worker. Features that need the newer Worker (attachments, forward, trash) fail with a "redeploy" message.

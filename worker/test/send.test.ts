@@ -1,0 +1,220 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { api, apiJson, b64, clearDb, deliver, eml, latest, makeEnv, row, runScheduled } from "./helpers";
+
+const count = async (env: any, where = "1=1") =>
+  (await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`).first()).n as number;
+
+describe("send: quota, failures, allowlist", () => {
+  beforeEach(() => clearDb(makeEnv().env));
+
+  it("reserves quota atomically under concurrency", async () => {
+    const { env, sent } = makeEnv({ DAILY_SEND_LIMIT: "5" });
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        api(env, "POST", "/api/send", { to: `r${i}@example.net`, subject: "s", text: "t" }).then((r) => r.status),
+      ),
+    );
+    expect(results.filter((s) => s === 200).length).toBe(5);
+    expect(results.filter((s) => s === 429).length).toBe(5);
+    expect(sent.length).toBe(5);
+  });
+
+  it("releases the reserved row when sending fails", async () => {
+    const { env } = makeEnv({}, { fail: true });
+    const r = await apiJson(env, "POST", "/api/send", { to: "a@example.net", subject: "s", text: "t" });
+    expect(r.__status).toBe(502);
+    expect(r.code).toBe("E_TEST_FAIL");
+    expect(await count(env)).toBe(0);
+  });
+
+  it("enforces the recipient allowlist before sending", async () => {
+    const { env, sent } = makeEnv({ ALLOWED_RECIPIENTS: "@ok.example" });
+    const r = await apiJson(env, "POST", "/api/send", { to: "x@bad.example", subject: "s", text: "t" });
+    expect(r.__status).toBe(403);
+    expect(r.code).toBe("RECIPIENT_NOT_ALLOWED");
+    expect(sent.length).toBe(0);
+  });
+});
+
+describe("send: attachments", () => {
+  beforeEach(() => clearDb(makeEnv().env));
+
+  it("passes attachments to Email Sending and stores a copy", async () => {
+    const { env, sent } = makeEnv();
+    const r = await apiJson(env, "POST", "/api/send", {
+      to: "a@example.net",
+      subject: "files",
+      text: "see attached",
+      attachments: [{ filename: "notes.txt", type: "text/plain", content_b64: b64("hello file") }, { filename: "blob.bin", content_b64: b64("xyz") }],
+    });
+    expect(r.__status).toBe(200);
+    expect(r.attachments).toBe(2);
+    const att = sent[0].attachments;
+    expect(att.map((a: any) => [a.disposition, a.filename, a.type])).toEqual([
+      ["attachment", "notes.txt", "text/plain"],
+      ["attachment", "blob.bin", "application/octet-stream"],
+    ]);
+    expect(new TextDecoder().decode(att[0].content)).toBe("hello file");
+    expect(JSON.parse((await row(env, r.id)).attachments)).toEqual([
+      { filename: "notes.txt", mime: "text/plain", size: 10 },
+      { filename: "blob.bin", mime: "application/octet-stream", size: 3 },
+    ]);
+    expect(new TextDecoder().decode(await (await api(env, "GET", `/api/messages/${r.id}/attachments/0`)).arrayBuffer())).toBe("hello file");
+  });
+
+  const bad: [string, any, number, string][] = [
+    ["too many", Array.from({ length: 33 }, (_, i) => ({ filename: `f${i}.txt`, content_b64: b64("x") })), 400, "TOO_MANY_ATTACHMENTS"],
+    ["too large", [{ filename: "big.bin", content_b64: "A".repeat(Math.ceil((19 * 1024 * 1024 * 4) / 3)) }], 413, "ATTACHMENTS_TOO_LARGE"],
+    ["blocked type", [{ filename: "run.EXE", content_b64: b64("MZ") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
+    ["path in filename", [{ filename: "../etc/passwd", content_b64: b64("x") }], 400, "BAD_ATTACHMENT"],
+    ["no content", [{ filename: "a.txt" }], 400, "BAD_ATTACHMENT"],
+    ["broken base64", [{ filename: "a.txt", content_b64: "abcde" }], 400, "BAD_ATTACHMENT"],
+  ];
+  for (const [name, attachments, status, code] of bad) {
+    it(`rejects ${name} before reserving quota`, async () => {
+      const { env, sent } = makeEnv();
+      const r = await apiJson(env, "POST", "/api/send", { to: "a@example.net", subject: "s", text: "t", attachments });
+      expect([r.__status, r.code]).toEqual([status, code]);
+      expect(sent.length).toBe(0);
+      expect(await count(env)).toBe(0);
+    });
+  }
+
+  it("BLOCKED_ATTACHMENT_EXT can be emptied", async () => {
+    const { env } = makeEnv({ BLOCKED_ATTACHMENT_EXT: "" });
+    const r = await apiJson(env, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "tool.exe", content_b64: b64("MZ") }],
+    });
+    expect(r.__status).toBe(200);
+  });
+});
+
+describe("forward", () => {
+  beforeEach(() => clearDb(makeEnv().env));
+
+  async function inbound(env: any, subject = "Invoice 42") {
+    await deliver(
+      env,
+      eml({
+        from: "Billing <billing@vendor.example>",
+        subject,
+        text: "Please pay.",
+        html: "<p>Please <b>pay</b>.</p>",
+        messageId: "orig@vendor.example",
+        attachments: [{ filename: "invoice.pdf", type: "application/pdf", content: "%PDF-1.4 fake" }],
+      }),
+    );
+    return latest(env);
+  }
+
+  it("forwards text, html and attachments as a new thread", async () => {
+    const { env, sent } = makeEnv();
+    const orig = await inbound(env);
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "boss@example.org", text: "FYI <see below>" });
+    expect(r.__status).toBe(200);
+    expect(r).toMatchObject({ subject: "Fwd: Invoice 42", attachments: 1, forwarded_from: orig.id, thread_id: r.id });
+    const m = sent[0];
+    expect(m.headers).toBeUndefined(); // no In-Reply-To / References
+    expect(m.text).toBe(
+      "FYI <see below>\n\n---------- Forwarded message ----------\nFrom: Billing <billing@vendor.example>\n" +
+        `Date: ${orig.date}\nSubject: Invoice 42\nTo: claude@agent.example.com\n\nPlease pay.`,
+    );
+    expect(m.html).toContain("<p>FYI &lt;see below&gt;</p>");
+    expect(m.html).toContain("<blockquote><p>Please <b>pay</b>.</p></blockquote>");
+    expect(m.attachments[0].filename).toBe("invoice.pdf");
+    expect(new TextDecoder().decode(m.attachments[0].content)).toBe("%PDF-1.4 fake");
+    expect((await row(env, r.id)).forwarded_from).toBe(orig.id);
+  });
+
+  it("does not double the Fwd: prefix and can drop attachments", async () => {
+    const { env, sent } = makeEnv();
+    const orig = await inbound(env, "Fwd: Old news");
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net", include_attachments: false });
+    expect(r.subject).toBe("Fwd: Old news");
+    expect(r.attachments).toBe(0);
+    expect(sent[0].attachments).toBeUndefined();
+    expect(sent[0].text.startsWith("---------- Forwarded message ----------")).toBe(true);
+  });
+
+  it("keeps an HTML-only note, also in the text part and for text-only originals", async () => {
+    const { env, sent } = makeEnv();
+    await deliver(env, eml({ from: "a@vendor.example", subject: "Plain", text: "Just text.", html: "" }));
+    const orig = await latest(env);
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net", html: "<p>FYI see below</p>" });
+    expect(r.__status).toBe(200);
+    expect(sent[0].text.startsWith("FYI see below\n\n---------- Forwarded message")).toBe(true);
+    expect(sent[0].html).toContain("<p>FYI see below</p>");
+    expect(sent[0].html).toContain("<blockquote>Just text.</blockquote>");
+  });
+
+  it("tells the caller to drop attachments when a forwarded one is blocked", async () => {
+    const { env, sent } = makeEnv();
+    await deliver(env, eml({ from: "a@vendor.example", attachments: [{ filename: "run.js", type: "text/javascript", content: "x" }] }));
+    const orig = await latest(env);
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net" });
+    expect([r.__status, r.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+    expect(r.error).toContain("include_attachments=false");
+    expect(sent.length).toBe(0);
+    expect((await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net", include_attachments: false })).__status).toBe(200);
+  });
+
+  it("refuses oversized originals with FORWARD_TOO_LARGE", async () => {
+    const { env, sent } = makeEnv();
+    const orig = await inbound(env);
+    await env.DB.prepare("UPDATE messages SET attachments = ? WHERE id = ?")
+      .bind(JSON.stringify([{ filename: "huge.bin", mime: "application/octet-stream", size: 19 * 1024 * 1024 }]), orig.id)
+      .run();
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net" });
+    expect([r.__status, r.code]).toEqual([413, "FORWARD_TOO_LARGE"]);
+    expect(r.error).toContain("include_attachments=false");
+    expect(sent.length).toBe(0);
+  });
+
+  it("requires to and goes through the allowlist", async () => {
+    const { env } = makeEnv({ ALLOWED_RECIPIENTS: "@ok.example" });
+    const orig = await inbound(env);
+    expect((await apiJson(env, "POST", "/api/send", { forward_id: orig.id })).__status).toBe(400);
+    const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "evil@bad.example" });
+    expect(r.code).toBe("RECIPIENT_NOT_ALLOWED");
+    expect((await apiJson(env, "POST", "/api/send", { forward_id: orig.id, reply_to_id: orig.id, to: "x@ok.example" })).__status).toBe(400);
+  });
+});
+
+describe("trash vs quota, purge", () => {
+  beforeEach(() => clearDb(makeEnv().env));
+
+  it("trashing sent mail does not refund quota", async () => {
+    const { env } = makeEnv();
+    const r = await apiJson(env, "POST", "/api/send", { to: "a@example.net", cc: "b@example.net,c@example.net", subject: "s", text: "t" });
+    expect((await apiJson(env, "GET", "/api/status")).recipients_24h).toBe(3);
+    await api(env, "DELETE", `/api/messages/${r.id}`);
+    const s = await apiJson(env, "GET", "/api/status");
+    expect(s.recipients_24h).toBe(3);
+    expect(s.sent).toBe(0);
+  });
+
+  it("purges old trash: inbound rows go, outbound rows stay blank, recent trash is kept", async () => {
+    const { env } = makeEnv();
+    await deliver(env, eml({ subject: "old", attachments: [{ filename: "a.txt", type: "text/plain", content: "x" }] }));
+    const oldIn = await latest(env);
+    await deliver(env, eml({ subject: "recent" }));
+    const recentIn = await latest(env);
+    const out = await apiJson(env, "POST", "/api/send", { to: "a@example.net", subject: "s", text: "body", html: "<p>body</p>" });
+    const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+    for (const id of [oldIn.id, out.id]) await env.DB.prepare("UPDATE messages SET deleted_at = ? WHERE id = ?").bind(old, id).run();
+    await api(env, "DELETE", `/api/messages/${recentIn.id}`);
+
+    await runScheduled(env);
+    await runScheduled(env); // second run must be a no-op, not a loop
+
+    expect(await row(env, oldIn.id)).toBeNull();
+    expect(await env.BUCKET.get(`raw/${oldIn.id}.eml`)).toBeNull();
+    expect(await env.BUCKET.get(`att/${oldIn.id}/0`)).toBeNull();
+    const o = await row(env, out.id);
+    expect(o).toMatchObject({ text_body: "", snippet: "", has_html: 0, recipient_count: 1 });
+    expect(await env.BUCKET.get(`html/${out.id}.html`)).toBeNull();
+    expect((await apiJson(env, "GET", "/api/status")).recipients_24h).toBe(1);
+    expect(await row(env, recentIn.id)).not.toBeNull();
+    expect(await env.BUCKET.get(`raw/${recentIn.id}.eml`)).not.toBeNull();
+  });
+});
