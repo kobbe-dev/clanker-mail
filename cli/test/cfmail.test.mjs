@@ -59,7 +59,7 @@ async function fakeWorker({ features, messages = FIXTURES, bundle, failLists = 0
     let body = "";
     for await (const ch of req) body += ch;
     const url = new URL(req.url, "http://x");
-    reqs.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body: body ? JSON.parse(body) : undefined });
+    reqs.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization, body: body ? JSON.parse(body) : undefined });
     if (bundle && (url.pathname === "/cli" || url.pathname === "/skill")) {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end(url.pathname === "/cli" ? bundle.servedCli ?? bundle.cli : bundle.skill);
@@ -1342,4 +1342,270 @@ test("setup-check needs a Worker that has it", async () => {
   const { err, code } = await setupCheckRun({ "GET /api/status": [200, { address: SELF, api_version: 4, features: ["devices"] }] });
   assert.equal(code, 1);
   assert.match(err, /too old for setup-check; redeploy/);
+});
+
+/** Spawn `cfmail ui --port 0 --no-open ...` and wait until it prints its local URL. */
+function startUi(args, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, "ui", "--port", "0", "--no-open", ...args], {
+      env: { ...process.env, CFMAIL_NO_UPDATE: "1", ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      done(reject, new Error(`cfmail ui timed out starting: ${err || out}`));
+    }, 5000);
+    const done = (fn, val) => { if (!settled) { settled = true; clearTimeout(timer); fn(val); } };
+    const close = () => new Promise((r) => {
+      if (child.exitCode !== null) return r();
+      child.once("exit", () => r());
+      child.kill("SIGTERM");
+    });
+    child.stdout.on("data", (d) => {
+      out += d;
+      const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) done(resolve, { url: m[0], port: Number(m[1]), close, output: () => out });
+    });
+    child.stderr.on("data", (d) => { err += d; });
+    child.once("exit", (code) => done(reject, new Error(`cfmail ui exited early (${code}): ${err || out}`)));
+  });
+}
+
+function rawHttp(port, { method = "GET", path: p = "/", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port, method, path: p, headers }, (res) => {
+      let data = "";
+      res.on("data", (c) => { data += c; });
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test("ui: serves built-in HTML and proxies /api/* with the configured bearer token", async () => {
+  await withWorker({}, async (w) => {
+    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-xdg-"));
+    const ui = await startUi([], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: xdg });
+    try {
+      const page = await fetch(ui.url + "/");
+      assert.equal(page.status, 200);
+      assert.match(page.headers.get("content-type"), /text\/html/);
+      assert.equal(page.headers.get("x-frame-options"), "DENY");
+      assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+      assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+      const html = await page.text();
+      assert.match(html, /<title>cfmail<\/title>/);
+      assert.match(html, /sandbox/);
+
+      const head = await fetch(ui.url + "/", { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(await head.text(), "");
+
+      const st = await fetch(ui.url + "/api/status");
+      assert.equal(st.status, 200);
+      assert.equal(st.headers.get("x-content-type-options"), "nosniff");
+      assert.equal((await st.json()).address, SELF);
+      assert.equal(w.reqs.find((r) => r.path === "/api/status").auth, "Bearer cfm_uitok");
+
+      const sent = await fetch(ui.url + "/api/send", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ to: "boss@corp.example", subject: "Hi", text: "Hello" }),
+      });
+      assert.equal(sent.status, 200);
+      assert.equal((await sent.json()).id, "sent777777");
+      assert.deepEqual(w.reqs.find((r) => r.path === "/api/send").body, { to: "boss@corp.example", subject: "Hi", text: "Hello" });
+
+      const att = await fetch(ui.url + "/api/messages/trst444444/attachments/0");
+      assert.equal(att.status, 200);
+      assert.equal(att.headers.get("x-content-type"), "application/pdf");
+      assert.equal(await att.text(), "bytes of plan.pdf");
+    } finally {
+      await ui.close();
+      fs.rmSync(xdg, { recursive: true, force: true });
+    }
+  });
+});
+
+test("ui: blocks bad Host headers and cross-origin /api/* requests", async () => {
+  await withWorker({}, async (w) => {
+    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-sec-"));
+    const ui = await startUi([], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: xdg });
+    try {
+      const badHost = await rawHttp(ui.port, { path: "/api/status", headers: { host: "evil.example:4123" } });
+      assert.equal(badHost.status, 403);
+
+      const badOrigin = await rawHttp(ui.port, {
+        path: "/api/status",
+        headers: { host: `127.0.0.1:${ui.port}`, origin: "https://evil.example" },
+      });
+      assert.equal(badOrigin.status, 403);
+
+      const badSite = await rawHttp(ui.port, {
+        path: "/api/status",
+        headers: { host: `127.0.0.1:${ui.port}`, "sec-fetch-site": "cross-site" },
+      });
+      assert.equal(badSite.status, 403);
+
+      const emptyOrigin = await rawHttp(ui.port, {
+        path: "/api/status",
+        headers: { host: `127.0.0.1:${ui.port}`, origin: "" },
+      });
+      assert.equal(emptyOrigin.status, 403);
+
+      const badReferer = await rawHttp(ui.port, {
+        path: "/api/status",
+        headers: { host: `127.0.0.1:${ui.port}`, referer: "https://evil.example/page" },
+      });
+      assert.equal(badReferer.status, 403);
+
+      const badMethod = await rawHttp(ui.port, {
+        method: "PUT",
+        path: "/api/status",
+        headers: { host: `127.0.0.1:${ui.port}` },
+      });
+      assert.equal(badMethod.status, 405);
+
+      const badCt = await rawHttp(ui.port, {
+        method: "POST",
+        path: "/api/send",
+        headers: { host: `127.0.0.1:${ui.port}`, "content-type": "text/plain" },
+        body: "{}",
+      });
+      assert.equal(badCt.status, 415);
+
+      const encodedSlash = await rawHttp(ui.port, {
+        path: "/api/..%2fhealth",
+        headers: { host: `127.0.0.1:${ui.port}` },
+      });
+      assert.equal(encodedSlash.status, 400);
+
+      const protoRel = await rawHttp(ui.port, {
+        path: "//evil.example/api/status",
+        headers: { host: `127.0.0.1:${ui.port}` },
+      });
+      assert.equal(protoRel.status, 400);
+
+      const traversal = await rawHttp(ui.port, {
+        path: "/api/../health",
+        headers: { host: `127.0.0.1:${ui.port}` },
+      });
+      assert.equal(traversal.status, 404);
+      assert.equal(w.reqs.length, 0);
+    } finally {
+      await ui.close();
+      fs.rmSync(xdg, { recursive: true, force: true });
+    }
+  });
+});
+
+test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/cfmail/ui", async () => {
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-eject-"));
+  const env = { XDG_CONFIG_HOME: xdg, CFMAIL_NO_UPDATE: "1" };
+  try {
+    const first = await run({ url: "" }, ["ui", "--eject"], { env });
+    assert.equal(first.code, 0, first.err);
+    const uiDir = path.join(xdg, "cfmail", "ui");
+    assert.ok(fs.existsSync(path.join(uiDir, "index.html")));
+    assert.ok(fs.existsSync(path.join(uiDir, "API.md")));
+
+    const dup = await run({ url: "" }, ["ui", "--eject"], { env });
+    assert.equal(dup.code, 1);
+    assert.match(dup.err, /already exists/);
+
+    const forced = await run({ url: "" }, ["ui", "--eject", "--force"], { env });
+    assert.equal(forced.code, 0, forced.err);
+
+    fs.writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><h1>My Custom Mail</h1>");
+
+    await withWorker({}, async (w) => {
+      const custom = await startUi([], { ...env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+      try {
+        const res = await fetch(custom.url + "/");
+        assert.equal(await res.text(), "<!doctype html><h1>My Custom Mail</h1>");
+      } finally {
+        await custom.close();
+      }
+
+      const builtin = await startUi(["--builtin"], { ...env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+      try {
+        const res = await fetch(builtin.url + "/");
+        assert.match(await res.text(), /<title>cfmail<\/title>/);
+      } finally {
+        await builtin.close();
+      }
+    });
+  } finally {
+    fs.rmSync(xdg, { recursive: true, force: true });
+  }
+});
+
+test("ui: serves an explicit directory with SPA fallback and blocks symlink escape", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-dir-"));
+  const dir = path.join(root, "app");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(root, "secret.txt"), "top-secret");
+  fs.writeFileSync(path.join(dir, "index.html"), "<h1>SPA</h1>");
+  fs.writeFileSync(path.join(dir, "app.js"), "console.log('ok');");
+  fs.symlinkSync(path.join(root, "secret.txt"), path.join(dir, "escape.txt"));
+
+  await withWorker({}, async (w) => {
+    const ui = await startUi([dir], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+    try {
+      const js = await fetch(ui.url + "/app.js");
+      assert.equal(js.status, 200);
+      assert.match(js.headers.get("content-type"), /text\/javascript/);
+      assert.equal(await js.text(), "console.log('ok');");
+
+      const spa = await fetch(ui.url + "/inbox/123", { headers: { accept: "text/html" } });
+      assert.equal(spa.status, 200);
+      assert.equal(await spa.text(), "<h1>SPA</h1>");
+
+      const sym = await fetch(ui.url + "/escape.txt");
+      assert.equal(sym.status, 404);
+
+      const trav = await rawHttp(ui.port, { path: "/../secret.txt", headers: { host: `127.0.0.1:${ui.port}` } });
+      assert.equal(trav.status, 404);
+    } finally {
+      await ui.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+test("ui: validates options, refuses symlink overwrites on --eject, and returns 502 on upstream failure", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-edge-"));
+  try {
+    const badPort = await run({ url: "http://127.0.0.1:1" }, ["ui", "--port", "", "--no-open"]);
+    assert.equal(badPort.code, 1);
+    assert.match(badPort.err, /invalid port/);
+
+    const wrongCmd = await run({ url: "http://127.0.0.1:1" }, ["status", "--eject"]);
+    assert.equal(wrongCmd.code, 1);
+    assert.match(wrongCmd.err, /works only with ui/);
+
+    const target = path.join(tmp, "out");
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(tmp, "victim.txt"), "keep");
+    fs.symlinkSync(path.join(tmp, "victim.txt"), path.join(target, "API.md"));
+    const sym = await run({ url: "" }, ["ui", "--eject", target, "--force"]);
+    assert.equal(sym.code, 1);
+    assert.match(sym.err, /refusing to overwrite symlink/);
+    assert.equal(fs.readFileSync(path.join(tmp, "victim.txt"), "utf8"), "keep");
+
+    const ui = await startUi([], { CFMAIL_URL: "http://127.0.0.1:1", CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: tmp });
+    try {
+      const res = await fetch(ui.url + "/api/status");
+      assert.equal(res.status, 502);
+    } finally {
+      await ui.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

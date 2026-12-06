@@ -106,6 +106,20 @@ When a step fails it says which one, with the dashboard link that fixes it: a se
 
 The test mail goes only to the address that approved this machine or a full address in `TRUSTED_SENDERS` (`--to` picks one), never to an address you don't already trust. It's an authenticated API call (`POST /api/setup-check`), not a button on the public setup page, so strangers can't make the Worker send anything. At most one goes out per 2 minutes and 10 per day, and it counts as ordinary outbound mail: `ALLOWED_RECIPIENTS` and the daily quota apply, and it's in `sent`. Your reply is consumed for the check, not put in the inbox.
 
+## Web UI and custom GUIs
+
+`cfmail ui` starts a local web server on `127.0.0.1:4123` that serves a built-in inbox UI and proxies `/api/*` to your Worker using this machine's existing login — no tokens in the browser and no CORS setup:
+
+```bash
+cfmail ui                       # open the built-in UI (or ~/.config/cfmail/ui/ if present)
+cfmail ui --eject               # write index.html + API.md to ~/.config/cfmail/ui to customize
+cfmail ui ./my-gui --port 4123  # serve any static directory (SPA fallback included)
+```
+
+- Ejecting writes a single zero-dependency `index.html` plus `API.md`, so you (or an agent) can modify it directly or replace it with your own static build.
+- When developing with Vite, Next, or similar, keep `cfmail ui --no-open` running and proxy `/api` to `http://127.0.0.1:4123` (with `changeOrigin: true` and `origin: "http://127.0.0.1:4123"`, as shown in the ejected `API.md`).
+- The local server binds to `127.0.0.1` only, checks `Host` / `Origin` / `Sec-Fetch-Site` on `/api/*`, sends `X-Frame-Options: DENY` and a strict CSP, and the built-in UI renders HTML mail inside a sandboxed `<iframe>` with remote resources and meta-refresh blocked.
+
 ## Auth
 
 | Credential | How you get it | Can |

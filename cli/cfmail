@@ -17,6 +17,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HELP = `cfmail — Claude's email inbox
@@ -48,6 +49,13 @@ Organizing
   cfmail archive | delete | restore <id>...
                                          delete moves to trash (30 days); restore puts mail back in the inbox
 
+Web UI
+  cfmail ui [DIR] [--port 4123] [--no-open] [--builtin]
+                                         Start a local web UI & /api/* proxy on 127.0.0.1
+                                         Uses DIR, or ~/.config/cfmail/ui/ if present, else the built-in UI
+  cfmail ui --eject [DIR] [--force]      Write the built-in UI + API.md to DIR (default ~/.config/cfmail/ui)
+                                         to customize or build your own GUI on top of cfmail
+
 Setup
   cfmail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
   cfmail login --token[=T] | --token-stdin   Same, with the Worker's admin token (API_TOKEN)
@@ -66,19 +74,19 @@ path, or stdin via --body -. --html-file path adds an HTML part. --json prints c
 function parseArgs(argv) {
   const pos = [];
   const opts = {};
-  const short = { n: "limit", o: "out", h: "help" };
+  const short = { n: "limit", o: "out", h: "help", p: "port" };
   const bool = new Set([
     "unread", "all", "peek", "html", "raw", "json", "json_full", "help", "links", "full", "token_stdin",
-    "remote_images",
+    "remote_images", "no_open", "builtin", "force",
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
-    "before", "max_chars", "attach", "as", "url", "name", "in", "width",
+    "before", "max_chars", "attach", "as", "url", "name", "in", "width", "port", "dir",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
   // "--token" alone prompts for it; a token starting with "-" needs "--token=...".
-  const optional = new Set(["save", "screenshot", "token"]);
+  const optional = new Set(["save", "screenshot", "token", "eject"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
@@ -1825,6 +1833,1394 @@ async function setupCheck(opts) {
   finish(view, 0);
 }
 
+// ------------------------------------------------------------ local web UI + proxy
+
+const uiDefaultDir = () => path.join(path.dirname(cfgPath()), "ui");
+
+const UI_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+const PROXY_RES_HEADERS = [
+  "content-type", "content-disposition", "x-content-type",
+  "cache-control", "etag", "date", "x-cfmail-cli", "x-cfmail-skill",
+];
+const PROXY_METHODS = new Set(["GET", "HEAD", "POST", "PATCH", "DELETE"]);
+const MAX_PROXY_BODY = 32 * 1024 * 1024;
+const BUILTIN_UI_CSP = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+function isLoopbackHost(h, port) {
+  const s = h.toLowerCase();
+  if (s === `127.0.0.1:${port}` || s === `localhost:${port}` || s === `[::1]:${port}`) return true;
+  return port === 80 && (s === "127.0.0.1" || s === "localhost" || s === "[::1]");
+}
+
+function isLoopbackOrigin(o, port) {
+  const s = o.toLowerCase();
+  if (s === `http://127.0.0.1:${port}` || s === `http://localhost:${port}` || s === `http://[::1]:${port}`) return true;
+  return port === 80 && (s === "http://127.0.0.1" || s === "http://localhost" || s === "http://[::1]");
+}
+
+function validLocalHost(host, port) {
+  return Boolean(host) && isLoopbackHost(host, port);
+}
+
+function validLocalOrigin(req, port, { mutating = false } = {}) {
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    if (!isLoopbackOrigin(origin, port)) return false;
+  }
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined) {
+    if (site !== "same-origin" && (mutating || site !== "none")) return false;
+  }
+  if (origin === undefined && site === undefined && req.headers.referer) {
+    try {
+      if (!isLoopbackOrigin(new URL(req.headers.referer).origin, port)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+function safeStaticFile(rootReal, reqPathname) {
+  let decoded;
+  try { decoded = decodeURIComponent(reqPathname); } catch { return null; }
+  if (decoded.includes("\0")) return null;
+  const rel = decoded.replace(/^\/+/, "");
+  let candidate = path.resolve(rootReal, rel);
+  if (candidate !== rootReal && !candidate.startsWith(rootReal + path.sep)) return null;
+  try {
+    let st = fs.statSync(candidate);
+    if (st.isDirectory()) {
+      candidate = path.join(candidate, "index.html");
+      st = fs.statSync(candidate);
+    }
+    if (!st.isFile()) return null;
+    const real = fs.realpathSync(candidate);
+    if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+function openBrowser(url) {
+  const cmd = process.platform === "darwin" ? ["open", [url]]
+    : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+    : ["xdg-open", [url]];
+  try {
+    const child = spawn(cmd[0], cmd[1], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
+    child.unref();
+  } catch {}
+}
+
+function writeAtomic(file, content, mode) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, content, mode !== undefined ? { mode } : undefined);
+  fs.renameSync(tmp, file);
+}
+
+function ejectUi(targetDir, opts) {
+  const dir = path.resolve(targetDir);
+  if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory()) {
+    die(`${dir} exists and is not a directory`);
+  }
+  const htmlPath = path.join(dir, "index.html");
+  const docPath = path.join(dir, "API.md");
+  for (const p of [htmlPath, docPath]) {
+    let lst = null;
+    try { lst = fs.lstatSync(p); } catch {}
+    if (lst?.isSymbolicLink()) die(`refusing to overwrite symlink ${p}`);
+    if (lst && !opts.force) die(`${p} already exists (pass --force to overwrite)`);
+  }
+  const isDefault = path.resolve(uiDefaultDir()) === dir;
+  fs.mkdirSync(dir, { recursive: true, ...(isDefault ? { mode: 0o700 } : {}) });
+  const fileMode = isDefault ? 0o600 : undefined;
+  writeAtomic(htmlPath, BUILTIN_UI_HTML, fileMode);
+  writeAtomic(docPath, UI_API_DOC, fileMode);
+  console.log(`Ejected built-in UI to ${dir}`);
+  console.log(`  ${htmlPath}`);
+  console.log(`  ${docPath}`);
+  console.log(`\nEdit index.html (or replace it with any static site), then run:`);
+  console.log(`  ${isDefault ? "cfmail ui" : `cfmail ui ${dir}`}`);
+}
+
+async function runUi(pos, opts) {
+  if (opts.eject !== undefined) {
+    const target = (typeof opts.eject === "string" && opts.eject.trim())
+      ? opts.eject
+      : (opts.dir || pos[0] || uiDefaultDir());
+    return ejectUi(target, opts);
+  }
+  const cfg = config();
+  const explicitDir = opts.dir ?? pos[0];
+  let staticRoot = null;
+  let uiSource = "built-in UI";
+  if (explicitDir) {
+    const resolved = path.resolve(explicitDir);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      die(`UI directory not found: ${resolved}`);
+    }
+    staticRoot = fs.realpathSync(resolved);
+    uiSource = staticRoot;
+  } else if (!opts.builtin) {
+    const defDir = uiDefaultDir();
+    if (fs.existsSync(defDir) && fs.statSync(defDir).isDirectory()) {
+      staticRoot = fs.realpathSync(defDir);
+      uiSource = staticRoot;
+    }
+  }
+
+  let wantPort = 4123;
+  if (opts.port !== undefined) {
+    if (!/^\d+$/.test(String(opts.port))) die(`invalid port: ${opts.port}`);
+    wantPort = Number(opts.port);
+    if (wantPort < 0 || wantPort > 65535) die(`invalid port: ${opts.port}`);
+  }
+
+  let actualPort = wantPort;
+  const activeAborts = new Set();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (!validLocalHost(req.headers.host, actualPort)) {
+        res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ error: "forbidden host" }));
+      }
+      const rawUrl = req.url ?? "/";
+      if (!rawUrl.startsWith("/") || rawUrl.startsWith("//") || rawUrl.startsWith("/\\")) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+        return res.end(JSON.stringify({ error: "invalid request path" }));
+      }
+      const reqUrl = new URL(rawUrl, `http://127.0.0.1:${actualPort}`);
+
+      if (reqUrl.pathname.startsWith("/api/")) {
+        const method = req.method ?? "GET";
+        if (!PROXY_METHODS.has(method)) {
+          res.writeHead(405, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "method not allowed" }));
+        }
+        const mutating = method !== "GET" && method !== "HEAD";
+        if (!validLocalOrigin(req, actualPort, { mutating })) {
+          res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "cross-origin request blocked" }));
+        }
+        if ((method === "POST" || method === "PATCH") && !/^application\/json\b/i.test(req.headers["content-type"] ?? "")) {
+          res.writeHead(415, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "content-type must be application/json" }));
+        }
+        if (/%2f|%5c/i.test(reqUrl.pathname)) {
+          res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "invalid api path" }));
+        }
+        const normPath = path.posix.normalize(reqUrl.pathname);
+        if (!normPath.startsWith("/api/")) {
+          res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: "invalid api path" }));
+        }
+        let reqBody;
+        if (mutating) {
+          const chunks = [];
+          let total = 0;
+          for await (const ch of req) {
+            total += ch.length;
+            if (total > MAX_PROXY_BODY) {
+              res.writeHead(413, { "content-type": "application/json; charset=utf-8" });
+              return res.end(JSON.stringify({ error: "request body too large" }));
+            }
+            chunks.push(ch);
+          }
+          if (chunks.length) reqBody = Buffer.concat(chunks);
+        }
+        const ac = new AbortController();
+        activeAborts.add(ac);
+        res.on("close", () => { if (!res.writableEnded) ac.abort(); });
+        let upstream;
+        try {
+          upstream = await fetch(cfg.url + normPath + reqUrl.search, {
+            method,
+            headers: {
+              authorization: `Bearer ${cfg.token}`,
+              ...(req.headers["content-type"] ? { "content-type": req.headers["content-type"] } : {}),
+            },
+            body: reqBody,
+            redirect: "manual",
+            signal: ac.signal,
+          });
+        } catch (e) {
+          activeAborts.delete(ac);
+          if (ac.signal.aborted) return;
+          res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+          return res.end(JSON.stringify({ error: `upstream request failed: ${e.cause?.message ?? e.message}` }));
+        }
+        selfUpdate(cfg.url, upstream.headers).catch(() => {});
+        const outHeaders = { "x-content-type-options": "nosniff" };
+        for (const h of PROXY_RES_HEADERS) {
+          const v = upstream.headers.get(h);
+          if (v !== null) outHeaders[h] = v;
+        }
+        if (!outHeaders["cache-control"]) outHeaders["cache-control"] = "no-store";
+        res.writeHead(upstream.status, outHeaders);
+        if (method === "HEAD" || !upstream.body) {
+          activeAborts.delete(ac);
+          return res.end();
+        }
+        const stream = Readable.fromWeb(upstream.body);
+        const cleanup = () => activeAborts.delete(ac);
+        stream.on("end", cleanup);
+        stream.on("close", cleanup);
+        stream.on("error", () => { cleanup(); res.destroy(); });
+        res.on("close", () => { if (!res.writableEnded) stream.destroy(); });
+        stream.pipe(res);
+        return;
+      }
+
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
+        return res.end("Method Not Allowed\n");
+      }
+
+      if (staticRoot) {
+        let file = safeStaticFile(staticRoot, reqUrl.pathname);
+        if (!file && (req.headers.accept ?? "").includes("text/html") && !path.posix.extname(reqUrl.pathname)) {
+          file = safeStaticFile(staticRoot, "/index.html");
+        }
+        if (!file) {
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          return res.end("Not Found\n");
+        }
+        const ext = path.extname(file).toLowerCase();
+        const isHtml = ext === ".html" || ext === ".htm";
+        res.writeHead(200, {
+          "content-type": UI_MIME[ext] ?? "application/octet-stream",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          ...(isHtml ? { "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" } : {}),
+        });
+        if (req.method === "HEAD") return res.end();
+        const rs = fs.createReadStream(file);
+        rs.on("error", () => {
+          if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+          res.destroy();
+        });
+        res.on("close", () => rs.destroy());
+        rs.pipe(res);
+        return;
+      }
+
+      if (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+          "content-security-policy": BUILTIN_UI_CSP,
+        });
+        return res.end(req.method === "HEAD" ? undefined : BUILTIN_UI_HTML);
+      }
+
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not Found\n");
+    } catch (e) {
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: e.message }));
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(wantPort, "127.0.0.1", resolve);
+  }).catch((e) => die(`could not listen on 127.0.0.1:${wantPort}: ${e.message}`));
+
+  actualPort = server.address().port;
+  const localUrl = `http://127.0.0.1:${actualPort}`;
+  console.log(`cfmail UI listening at ${bold(localUrl)}`);
+  console.log(dim(`  UI:     ${uiSource}`));
+  console.log(dim(`  Worker: ${cfg.url}`));
+  if (!staticRoot) console.log(dim(`  Tip:    run \`cfmail ui --eject\` to customize the UI`));
+  console.log(dim(`  Press Ctrl-C to stop.`));
+
+  if (process.stdout.isTTY && !opts.no_open && !process.env.CI) {
+    openBrowser(localUrl);
+  }
+
+  await new Promise((resolve) => {
+    const stop = () => {
+      for (const ac of activeAborts) ac.abort();
+      activeAborts.clear();
+      server.close(resolve);
+      server.closeAllConnections?.();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+  });
+}
+
+const UI_API_DOC = `# Customizing the cfmail Web UI
+
+\`cfmail ui\` runs a local HTTP server on \`127.0.0.1\` that:
+
+1. Serves static files from this folder (or any folder passed to \`cfmail ui <DIR>\`).
+2. Proxies \`/api/*\` to your agent-mail Worker using your existing \`cfmail\` login (no tokens in browser storage, no CORS setup).
+
+If this folder is \`~/.config/cfmail/ui\`, \`cfmail ui\` loads it automatically.
+
+## Using a dev server (Vite, Next, SvelteKit, etc.)
+
+Keep \`cfmail ui --no-open\` running in one terminal and proxy \`/api\` from your framework's dev server to \`http://127.0.0.1:4123\`. Because \`cfmail ui\` checks \`Host\` and \`Origin\` to block cross-site requests, rewrite both in your dev proxy — for example, in \`vite.config.js\`:
+
+\`\`\`js
+export default {
+  server: {
+    proxy: {
+      "/api": {
+        target: "http://127.0.0.1:4123",
+        changeOrigin: true,
+        headers: { origin: "http://127.0.0.1:4123" },
+      },
+    },
+  },
+};
+\`\`\`
+
+When you build static assets (e.g. \`dist/\`), serve them directly with \`cfmail ui ./dist\`.
+
+## API endpoints (proxied at \`/api/*\`)
+
+- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, recipients_24h, daily_send_limit, trusted_senders, allowed_recipients, sending_disabled, api_version, features, auth }\`
+- \`GET /api/messages\` — query params: \`folder=inbox|sent|archived|trash|all\`, \`unread=1\`, \`trusted=1\`, \`has_attachment=1\`, \`q=\`, \`from=\`, \`to=\`, \`subject=\`, \`since=\`, \`cursor=\`, \`limit=\`, \`wait_ms=\` (up to 60000; long-polls until a matching message arrives). Returns \`{ messages, next_cursor? }\`.
+- \`GET /api/messages/:id[?peek=1]\` — full message (marks read unless \`peek=1\`).
+- \`PATCH /api/messages/:id\` — \`{ is_read?, archived?, deleted? }\`.
+- \`DELETE /api/messages/:id\` — move to trash.
+- \`POST /api/messages/bulk\` — \`{ ids: [...], set: { is_read?, archived?, deleted? } }\`.
+- \`GET /api/messages/:id/html\` — raw HTML part (\`text/plain\`).
+- \`GET /api/messages/:id/raw\` — raw \`.eml\` (\`message/rfc822\`).
+- \`GET /api/messages/:id/attachments/:n\` — attachment \`n\` (0-based), with \`content-disposition\` and \`x-content-type\`.
+- \`GET /api/threads/:thread_id[?include_deleted=1]\` — \`{ thread_id, messages }\`.
+- \`POST /api/send\` —
+  - New: \`{ to, cc?, subject, text?, html?, from?, attachments? }\`
+  - Reply: \`{ reply_to_id, reply_all?, text?, html?, from?, attachments? }\`
+  - Forward: \`{ forward_id, to, cc?, text?, include_attachments?, from? }\`
+  - \`attachments\`: \`[{ filename, type?, content_b64 }]\`
+- \`GET /api/devices\`, \`DELETE /api/devices/:id\` — manage logged-in devices.
+
+## Security tips
+
+- **Always render email HTML in a sandboxed iframe with a strict CSP:** fetch \`/api/messages/:id/html\`, strip \`<meta>\` / \`<link>\` tags (preventing \`http-equiv="refresh"\` navigation and remote stylesheets), prepend \`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none';">\`, and set \`<iframe sandbox="" referrerpolicy="no-referrer" srcdoc="...">\`. Never inject email HTML into the page DOM — an untrusted email could otherwise call \`/api/*\`.
+- **Show trust state:** messages with \`trusted: false\` came from outside \`TRUSTED_SENDERS\` or failed DMARC.
+`;
+
+const BUILTIN_UI_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cfmail</title>
+<style>
+:root {
+  --bg: #0c0d10;
+  --rail: #101216;
+  --surface: #14171c;
+  --elev: #1b1f26;
+  --fg: #eef0f4;
+  --fg2: #9ba1ae;
+  --fg3: #646b78;
+  --line: rgba(255, 255, 255, 0.075);
+  --line2: rgba(255, 255, 255, 0.14);
+  --hover: rgba(255, 255, 255, 0.045);
+  --sel: rgba(56, 189, 248, 0.11);
+  --sel-line: rgba(56, 189, 248, 0.28);
+  --accent: #38bdf8;
+  --accent-solid: #0ea5e9;
+  --accent-fg: #04121b;
+  --ok: #34d399;
+  --warn: #fbbf24;
+  --danger: #f87171;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+html[data-theme="light"] {
+  --bg: #ffffff;
+  --rail: #f7f8fa;
+  --surface: #ffffff;
+  --elev: #f1f3f6;
+  --fg: #101318;
+  --fg2: #58606e;
+  --fg3: #8c94a3;
+  --line: rgba(15, 23, 42, 0.08);
+  --line2: rgba(15, 23, 42, 0.15);
+  --hover: rgba(15, 23, 42, 0.04);
+  --sel: rgba(2, 132, 199, 0.08);
+  --sel-line: rgba(2, 132, 199, 0.26);
+  --accent: #0284c7;
+  --accent-solid: #0284c7;
+  --accent-fg: #ffffff;
+  --ok: #059669;
+  --warn: #d97706;
+  --danger: #dc2626;
+  --shadow: 0 18px 48px rgba(15, 23, 42, 0.16);
+}
+@media (prefers-color-scheme: light) {
+  html:not([data-theme="dark"]) {
+    --bg: #ffffff;
+    --rail: #f7f8fa;
+    --surface: #ffffff;
+    --elev: #f1f3f6;
+    --fg: #101318;
+    --fg2: #58606e;
+    --fg3: #8c94a3;
+    --line: rgba(15, 23, 42, 0.08);
+    --line2: rgba(15, 23, 42, 0.15);
+    --hover: rgba(15, 23, 42, 0.04);
+    --sel: rgba(2, 132, 199, 0.08);
+    --sel-line: rgba(2, 132, 199, 0.26);
+    --accent: #0284c7;
+    --accent-solid: #0284c7;
+    --accent-fg: #ffffff;
+    --ok: #059669;
+    --warn: #d97706;
+    --danger: #dc2626;
+    --shadow: 0 18px 48px rgba(15, 23, 42, 0.16);
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  height: 100%;
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+button, input, textarea { font: inherit; color: inherit; }
+button {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg2);
+  border-radius: 7px;
+  padding: 5px 10px;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 90ms ease;
+}
+button:hover:not(:disabled) { background: var(--hover); color: var(--fg); border-color: var(--line2); }
+button:disabled { opacity: 0.45; cursor: default; }
+button.primary {
+  background: var(--accent-solid);
+  color: var(--accent-fg);
+  border-color: transparent;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+button.primary:hover:not(:disabled) { filter: brightness(1.07); background: var(--accent-solid); color: var(--accent-fg); border-color: transparent; }
+button.primary:active:not(:disabled) { transform: scale(0.985); }
+button.danger { color: var(--danger); }
+.kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line2);
+  color: var(--fg3);
+  line-height: 1.3;
+}
+button.primary .kbd { border-color: rgba(0, 0, 0, 0.22); color: var(--accent-fg); opacity: 0.75; }
+
+.app { display: grid; grid-template-columns: 224px 356px 1fr; height: 100vh; overflow: hidden; }
+
+/* Sidebar */
+.sidebar {
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px;
+  gap: 8px;
+  overflow-y: auto;
+}
+.brand { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; }
+.brand-l { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -0.015em; font-size: 14px; }
+.logo {
+  width: 22px; height: 22px; border-radius: 6px;
+  background: linear-gradient(135deg, var(--accent-solid), #22d3ee);
+  color: var(--accent-fg); font-weight: 700; font-size: 12px;
+  display: grid; place-items: center;
+}
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg3); display: inline-block; transition: all 200ms ease; }
+.dot.live { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.cmd-btn {
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--hover); border: 1px solid var(--line);
+  padding: 6px 9px; font-size: 12.5px; color: var(--fg3);
+}
+.compose-btn {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 7px 10px; font-size: 13px;
+}
+.nav { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.nav button {
+  border: 0; text-align: left; padding: 6px 9px; border-radius: 6px;
+  display: flex; justify-content: space-between; align-items: center;
+  color: var(--fg2);
+}
+.nav button:hover { background: var(--hover); color: var(--fg); }
+.nav button.active { background: var(--hover); color: var(--fg); font-weight: 500; }
+.nav .cnt { font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.nav button.active .cnt { color: var(--accent); font-weight: 600; }
+.sidebar-foot {
+  margin-top: auto; padding: 10px 8px 2px; border-top: 1px solid var(--line);
+  font-size: 11.5px; color: var(--fg3); display: flex; flex-direction: column; gap: 6px;
+}
+.addr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quota-row { display: flex; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
+.quota-bar { height: 3px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.quota-bar > i { display: block; height: 100%; width: 0%; background: var(--accent); border-radius: 99px; transition: width 260ms ease; }
+.foot-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 2px; }
+.foot-actions button { border: 0; padding: 2px 5px; font-size: 11px; color: var(--fg3); }
+
+/* List pane */
+.list-pane { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--bg); }
+.list-head { height: 48px; padding: 0 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; }
+.list-head input {
+  flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--rail); color: var(--fg); font-size: 12.5px; outline: none;
+  transition: border-color 140ms ease;
+}
+.list-head input:focus { border-color: var(--accent); }
+.list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.row {
+  padding: 10px 11px; border-radius: 8px; cursor: pointer; position: relative;
+  border: 1px solid transparent; display: flex; flex-direction: column; gap: 2px;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+.row:hover { background: var(--hover); }
+.row.selected { background: var(--sel); border-color: var(--sel-line); }
+.row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.row-from { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--fg2); min-width: 0; }
+.row-from span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.unread .row-from { color: var(--fg); font-weight: 600; }
+.unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+.row-date { font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; flex: none; }
+.row-subj { font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.unread .row-subj { font-weight: 600; }
+.row-snip { font-size: 12px; color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 4px; }
+.tag { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); color: var(--fg2); background: var(--hover); }
+.tag.untrusted { color: var(--warn); border-color: rgba(251, 191, 36, 0.28); background: rgba(251, 191, 36, 0.08); }
+.tag.trusted { color: var(--ok); border-color: rgba(52, 211, 153, 0.28); background: rgba(52, 211, 153, 0.08); }
+.row-acts {
+  position: absolute; right: 8px; top: 8px; display: none; gap: 2px;
+  background: var(--elev); border: 1px solid var(--line2); border-radius: 6px; padding: 2px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.row:hover .row-acts { display: flex; }
+.row-acts button { border: 0; padding: 2px 6px; font-size: 11px; border-radius: 4px; }
+.list-foot { padding: 10px; text-align: center; }
+
+/* Reader pane */
+.reader { display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--surface); }
+.reader-head {
+  height: 48px; padding: 0 20px; border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex: none;
+}
+.reader-meta { font-size: 12px; color: var(--fg3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions { display: flex; gap: 5px; flex-wrap: wrap; }
+.reader-body { flex: 1; overflow-y: auto; padding: 22px 28px; display: flex; flex-direction: column; gap: 16px; }
+.reader-title { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
+.msg-card { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+.msg-meta { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--fg3); }
+.msg-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.avatar {
+  width: 28px; height: 28px; border-radius: 50%; background: var(--sel); color: var(--accent);
+  border: 1px solid var(--sel-line); display: grid; place-items: center; font-weight: 600; font-size: 11.5px; flex: none;
+}
+.msg-meta b { color: var(--fg); font-size: 13px; font-weight: 600; }
+.msg-text { white-space: pre-wrap; word-break: break-word; margin: 14px 0 0; font-family: inherit; font-size: 13.5px; line-height: 1.65; color: var(--fg); }
+.msg-html { width: 100%; min-height: 380px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin-top: 14px; }
+.atts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.att {
+  font-size: 12px; text-decoration: none; color: var(--fg2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; background: var(--hover);
+  transition: all 120ms ease;
+}
+.att:hover { color: var(--fg); border-color: var(--line2); }
+
+/* Inline quick reply */
+.quick-reply {
+  margin: 0 28px 18px; border: 1px solid var(--line2); border-radius: 10px;
+  background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; flex: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.quick-reply:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel); }
+.quick-reply textarea {
+  border: 0; background: transparent; outline: none; resize: none; min-height: 44px; max-height: 180px;
+  color: var(--fg); font-size: 13px; line-height: 1.5;
+}
+.quick-reply-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg3); }
+
+.empty { margin: auto; text-align: center; color: var(--fg3); padding: 28px; font-size: 13px; }
+
+/* Modals (Compose + Command Palette) */
+.modal-bg {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.58); backdrop-filter: blur(4px);
+  display: none; align-items: center; justify-content: center; padding: 16px; z-index: 30;
+}
+.modal-bg.open { display: flex; }
+.modal {
+  background: var(--surface); border: 1px solid var(--line2); border-radius: 12px;
+  width: min(620px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.modal-head { padding: 13px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+.modal-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg2); }
+.field input, .field textarea {
+  border: 1px solid var(--line2); border-radius: 7px; padding: 7px 10px;
+  background: var(--bg); color: var(--fg); outline: none;
+}
+.field input:focus, .field textarea:focus { border-color: var(--accent); }
+.field textarea { min-height: 180px; resize: vertical; font-family: inherit; font-size: 13.5px; line-height: 1.55; }
+.modal-foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+.palette-bg { align-items: flex-start; padding-top: 14vh; }
+.palette { width: min(500px, 94vw); }
+.palette input {
+  width: 100%; border: 0; border-bottom: 1px solid var(--line);
+  background: transparent; padding: 14px 16px; font-size: 14px; outline: none; color: var(--fg);
+}
+.palette-list { padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
+.palette-item {
+  border: 0; text-align: left; padding: 9px 11px; border-radius: 7px;
+  display: flex; justify-content: space-between; align-items: center; font-size: 13px; color: var(--fg2);
+}
+.palette-item:hover, .palette-item.hi { background: var(--sel); color: var(--fg); }
+
+.toast {
+  position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+  background: var(--elev); color: var(--fg); border: 1px solid var(--line2);
+  padding: 7px 14px; border-radius: 99px; font-size: 12.5px; display: none; z-index: 50;
+  box-shadow: var(--shadow);
+}
+.toast.show { display: block; }
+
+#backBtn { display: none; }
+@media (max-width: 900px) {
+  .app { grid-template-columns: 196px 1fr; }
+  .reader { display: none; }
+  .app.reading .list-pane { display: none; }
+  .app.reading .reader { display: flex; }
+  #backBtn { display: inline-block; }
+}
+@media (max-width: 640px) {
+  .app { grid-template-columns: 1fr; }
+  .sidebar { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-l"><div class="logo">c</div><span>cfmail</span></div>
+      <span class="dot" id="liveDot" title="Live updates"></span>
+    </div>
+    <button class="cmd-btn" id="cmdBtn"><span>Search or jump…</span><span class="kbd">⌘K</span></button>
+    <button class="primary compose-btn" id="composeBtn"><span>New message</span><span class="kbd">C</span></button>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot">
+      <div class="addr" id="address">loading…</div>
+      <div class="quota-row" id="quotaRow" title="Worker DAILY_SEND_LIMIT (rolling 24h recipients; also in cfmail status)">
+        <span>Daily limit</span><span id="quotaText">0 / 50</span>
+      </div>
+      <div class="quota-bar"><i id="quotaFill"></i></div>
+      <div class="foot-actions">
+        <span title="Run cfmail ui --eject to customize"><code>--eject</code> to customize</span>
+        <button type="button" id="themeBtn" title="Toggle light / dark">Theme</button>
+      </div>
+    </div>
+  </aside>
+
+  <section class="list-pane">
+    <form class="list-head" id="searchForm">
+      <input id="searchInput" type="search" placeholder="Search mail (/)">
+      <button type="button" id="refreshBtn" title="Refresh">↻</button>
+    </form>
+    <div class="list" id="list"></div>
+  </section>
+
+  <main class="reader" id="reader">
+    <div class="empty">Select a message to read · <span class="kbd">J</span>/<span class="kbd">K</span> to move · <span class="kbd">⌘K</span> for commands</div>
+  </main>
+</div>
+
+<div class="modal-bg" id="modalBg">
+  <form class="modal" id="composeForm">
+    <div class="modal-head">
+      <span id="composeTitle">New message</span>
+      <button type="button" id="closeModal">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="field" id="toField">To <input name="to" placeholder="person@example.com"></label>
+      <label class="field" id="ccField">Cc <input name="cc" placeholder="optional"></label>
+      <label class="field" id="fromField">From (optional alias on your domain) <input name="from" placeholder=""></label>
+      <label class="field" id="subjectField">Subject <input name="subject" placeholder="Subject"></label>
+      <label class="field">Message <textarea name="text" placeholder="Write your message…"></textarea></label>
+      <label class="field" id="attachField">Attachments <input type="file" name="files" multiple></label>
+      <label class="field" id="fwdAttachField" style="flex-direction:row;align-items:center;gap:6px;display:none"><input type="checkbox" name="include_attachments" checked> Include original attachments</label>
+    </div>
+    <div class="modal-foot">
+      <span id="composeErr" style="color:var(--danger);font-size:12px"></span>
+      <div style="display:flex;gap:6px">
+        <button type="button" id="cancelModal">Cancel</button>
+        <button type="submit" class="primary" id="sendBtn">Send</button>
+      </div>
+    </div>
+  </form>
+</div>
+
+<div class="modal-bg palette-bg" id="paletteBg">
+  <div class="modal palette">
+    <input id="paletteInput" placeholder="Type a command or search mail…">
+    <div class="palette-list" id="paletteList"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const FOLDERS = [
+  { id: "inbox", label: "Inbox" },
+  { id: "unread", label: "Unread" },
+  { id: "sent", label: "Sent" },
+  { id: "archived", label: "Archive" },
+  { id: "trash", label: "Trash" },
+  { id: "all", label: "All mail" },
+];
+
+const state = {
+  status: null,
+  serverDate: null,
+  folder: "inbox",
+  q: "",
+  messages: [],
+  nextCursor: null,
+  selectedId: null,
+  thread: null,
+  composeMode: null,
+  htmlCache: new Map(),
+  listSeq: 0,
+  selectSeq: 0,
+};
+
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function initialsOf(name, addr) {
+  const src = (name || addr || "?").trim();
+  const parts = src.split(/[\s@._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] || "?") + (parts[1]?.[0] || "")).toUpperCase();
+}
+
+function fmtDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+}
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+const lightMq = window.matchMedia("(prefers-color-scheme: light)");
+function currentTheme() {
+  return document.documentElement.dataset.theme || (lightMq.matches ? "light" : "dark");
+}
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("cfmail-theme", theme); } catch {}
+}
+(function initTheme() {
+  let saved = null;
+  try { saved = localStorage.getItem("cfmail-theme"); } catch {}
+  if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+})();
+$("themeBtn").onclick = () => applyTheme(currentTheme() === "light" ? "dark" : "light");
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const d = res.headers.get("date");
+  if (d) {
+    const t = Date.parse(d);
+    if (!Number.isNaN(t)) state.serverDate = new Date(t).toISOString();
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function safeEmailHtml(raw) {
+  const doc = new DOMParser().parseFromString(raw, "text/html");
+  doc.querySelectorAll("meta, link, base").forEach((el) => el.remove());
+  const csp = doc.createElement("meta");
+  csp.setAttribute("http-equiv", "Content-Security-Policy");
+  csp.setAttribute("content", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none';");
+  (doc.head || doc.documentElement).prepend(csp);
+  return "<!doctype html>" + doc.documentElement.outerHTML;
+}
+
+function renderNav() {
+  const unread = state.status?.unread ?? 0;
+  $("nav").innerHTML = FOLDERS.map((f) => {
+    const active = f.id === state.folder && !state.q ? "active" : "";
+    const cnt = (f.id === "inbox" || f.id === "unread") && unread ? '<span class="cnt">' + unread + "</span>" : "";
+    return '<button class="' + active + '" data-folder="' + f.id + '"><span>' + f.label + "</span>" + cnt + "</button>";
+  }).join("");
+  $("nav").querySelectorAll("button").forEach((b) => {
+    b.onclick = () => goFolder(b.dataset.folder);
+  });
+}
+
+function goFolder(folder) {
+  state.folder = folder;
+  state.q = "";
+  $("searchInput").value = "";
+  $("app").classList.remove("reading");
+  loadMessages();
+}
+
+function renderList() {
+  const el = $("list");
+  if (!state.messages.length) {
+    el.innerHTML = '<div class="empty">No messages</div>';
+    return;
+  }
+  const rows = state.messages.map((m) => {
+    const cls = ["row", m.is_read ? "" : "unread", m.id === state.selectedId ? "selected" : ""].join(" ");
+    const who = m.direction === "out"
+      ? "To: " + (m.to_addrs || []).join(", ")
+      : (m.from_name || m.from_addr || "(unknown)");
+    const tags = [];
+    if (m.direction === "in" && !m.trusted) tags.push('<span class="tag untrusted">untrusted</span>');
+    if (m.delivered_to) tags.push('<span class="tag">to ' + esc(m.delivered_to) + "</span>");
+    if (m.attachments?.length) tags.push('<span class="tag">' + m.attachments.length + " att</span>");
+    return (
+      '<div class="' + cls + '" data-id="' + esc(m.id) + '">' +
+        '<div class="row-acts">' +
+          '<button type="button" data-act="arch" title="Archive">✓</button>' +
+          '<button type="button" data-act="del" title="Trash">⌫</button>' +
+        "</div>" +
+        '<div class="row-top"><div class="row-from">' + (m.is_read ? "" : '<span class="unread-dot"></span>') + "<span>" + esc(who) + '</span></div><span class="row-date">' + esc(fmtDate(m.date || m.created_at)) + "</span></div>" +
+        '<div class="row-subj">' + esc(m.subject || "(no subject)") + "</div>" +
+        '<div class="row-snip">' + esc(m.snippet || "") + "</div>" +
+        (tags.length ? '<div class="tags">' + tags.join("") + "</div>" : "") +
+      "</div>"
+    );
+  }).join("");
+  const more = state.nextCursor
+    ? '<div class="list-foot"><button id="moreBtn">Load more</button></div>'
+    : "";
+  el.innerHTML = rows + more;
+  el.querySelectorAll(".row").forEach((r) => {
+    const id = r.dataset.id;
+    r.onclick = () => selectMessage(id);
+    r.querySelectorAll(".row-acts button").forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const m = state.messages.find((x) => x.id === id);
+        if (!m) return;
+        if (b.dataset.act === "arch") patchId(id, { archived: !m.archived }, !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived"));
+        if (b.dataset.act === "del") patchId(id, m.deleted_at ? { deleted: false, archived: false } : { deleted: true }, true);
+      };
+    });
+  });
+  const moreBtn = $("moreBtn");
+  if (moreBtn) {
+    moreBtn.onclick = async () => {
+      moreBtn.disabled = true;
+      await loadMessages({ append: true });
+    };
+  }
+}
+
+async function loadStatus() {
+  state.status = await api("GET", "/api/status");
+  $("address").textContent = state.status.address || "";
+  const used = state.status.recipients_24h ?? 0;
+  const limit = state.status.daily_send_limit ?? 50;
+  $("quotaText").textContent = used + " / " + limit;
+  $("quotaFill").style.width = Math.min(100, limit ? Math.round((used / limit) * 100) : 0) + "%";
+  renderNav();
+}
+
+async function loadMessages({ append = false } = {}) {
+  const seq = ++state.listSeq;
+  const params = new URLSearchParams({ limit: "40" });
+  if (state.q) {
+    params.set("folder", "all");
+    params.set("q", state.q);
+  } else if (state.folder === "unread") {
+    params.set("folder", "inbox");
+    params.set("unread", "1");
+  } else {
+    params.set("folder", state.folder);
+  }
+  if (append && state.nextCursor) params.set("cursor", state.nextCursor);
+  try {
+    const res = await api("GET", "/api/messages?" + params);
+    if (seq !== state.listSeq) return;
+    state.messages = append ? state.messages.concat(res.messages) : res.messages;
+    state.nextCursor = res.next_cursor || null;
+    renderNav();
+    renderList();
+  } catch (e) {
+    if (seq !== state.listSeq) return;
+    toast(e.message);
+    renderList();
+  }
+}
+
+async function selectMessage(id) {
+  const seq = ++state.selectSeq;
+  state.selectedId = id;
+  $("app").classList.add("reading");
+  renderList();
+  $("reader").innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const full = await api("GET", "/api/messages/" + encodeURIComponent(id));
+    if (seq !== state.selectSeq) return;
+    const idx = state.messages.findIndex((m) => m.id === id);
+    if (idx !== -1 && !state.messages[idx].is_read) {
+      state.messages[idx].is_read = true;
+      loadStatus().catch(() => {});
+      renderList();
+    }
+    const inc = full.deleted_at ? "?include_deleted=1" : "";
+    const thread = await api("GET", "/api/threads/" + encodeURIComponent(full.thread_id) + inc);
+    if (seq !== state.selectSeq) return;
+    state.thread = { focus: full, messages: thread.messages };
+    renderThread();
+  } catch (e) {
+    if (seq !== state.selectSeq) return;
+    $("reader").innerHTML = '<div class="empty">' + esc(e.message) + "</div>";
+  }
+}
+
+function renderThread() {
+  const t = state.thread;
+  if (!t) {
+    $("reader").innerHTML = '<div class="empty">Select a message to read · <span class="kbd">J</span>/<span class="kbd">K</span> to move · <span class="kbd">⌘K</span> for commands</div>';
+    return;
+  }
+  const m = t.focus;
+  const archived = !!m.archived;
+  const deleted = !!m.deleted_at;
+  const countLabel = t.messages.length === 1 ? "1 message" : t.messages.length + " messages";
+  const cards = t.messages.map((msg) => {
+    const trustTag = msg.direction === "in"
+      ? (msg.trusted ? '<span class="tag trusted">DMARC verified</span>' : '<span class="tag untrusted">untrusted</span>')
+      : '<span class="tag">sent</span>';
+    const htmlToggle = msg.has_html
+      ? '<button type="button" class="html-btn" data-id="' + esc(msg.id) + '" style="padding:2px 8px;font-size:11px">Show HTML</button>'
+      : "";
+    const atts = (msg.attachments || []).map((a, i) =>
+      '<a class="att" href="/api/messages/' + encodeURIComponent(msg.id) + "/attachments/" + i + '" download="' + esc(a.filename) + '">' +
+        esc(a.filename) + " · " + Math.max(1, Math.round((a.size || 0) / 1024)) + " KB" +
+      "</a>"
+    ).join("");
+    const cc = msg.cc_addrs?.length ? " · Cc: " + esc(msg.cc_addrs.join(", ")) : "";
+    return (
+      '<article class="msg-card" data-msg="' + esc(msg.id) + '">' +
+        '<div class="msg-meta">' +
+          '<div class="msg-who">' +
+            '<div class="avatar">' + esc(initialsOf(msg.from_name, msg.from_addr)) + "</div>" +
+            '<div><b>' + esc(msg.from_name || msg.from_addr) + "</b>" +
+              (msg.from_name ? ' <span style="color:var(--fg3)">&lt;' + esc(msg.from_addr) + "&gt;</span>" : "") +
+              '<div>To: ' + esc((msg.to_addrs || []).join(", ")) + cc + "</div></div>" +
+          "</div>" +
+          '<div style="display:flex;align-items:center;gap:6px">' + trustTag + htmlToggle + "<span>" + esc(fmtDate(msg.date || msg.created_at)) + "</span></div>" +
+        "</div>" +
+        '<div class="msg-content"><pre class="msg-text">' + esc(msg.text_body || "(empty)") + "</pre></div>" +
+        (atts ? '<div class="atts">' + atts + "</div>" : "") +
+      "</article>"
+    );
+  }).join("");
+
+  $("reader").innerHTML =
+    '<div class="reader-head">' +
+      '<span class="reader-meta">Thread · ' + countLabel + "</span>" +
+      '<div class="actions">' +
+        '<button id="backBtn">Back</button>' +
+        '<button id="replyAllBtn">Reply all</button>' +
+        '<button id="fwdBtn">Forward</button>' +
+        '<button id="unreadBtn">' + (m.is_read ? "Mark unread" : "Mark read") + "</button>" +
+        '<button id="archBtn">' + (archived ? "Unarchive" : "Archive") + ' <span class="kbd">E</span></button>' +
+        '<button id="delBtn" class="' + (deleted ? "" : "danger") + '">' + (deleted ? "Restore" : "Trash") + "</button>" +
+      "</div>" +
+    "</div>" +
+    '<div class="reader-body">' +
+      '<h1 class="reader-title">' + esc(m.subject || "(no subject)") + "</h1>" +
+      cards +
+    "</div>" +
+    '<form class="quick-reply" id="quickReplyForm">' +
+      '<textarea id="quickReplyText" placeholder="Reply to ' + esc(m.from_name || m.from_addr || "sender") + '… (⌘↵ to send)"></textarea>' +
+      '<div class="quick-reply-foot">' +
+        '<span>From: ' + esc(m.delivered_to || state.status?.address || "") + "</span>" +
+        '<div style="display:flex;gap:6px">' +
+          '<button type="button" id="fullReplyBtn">Full editor</button>' +
+          '<button type="submit" class="primary" id="quickSendBtn">Send reply</button>' +
+        "</div>" +
+      "</div>" +
+    "</form>";
+
+  const removeOnArchive = !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived");
+  $("backBtn").onclick = () => $("app").classList.remove("reading");
+  $("fullReplyBtn").onclick = () => openCompose({ mode: "reply", msg: m, all: false, text: $("quickReplyText").value });
+  $("replyAllBtn").onclick = () => openCompose({ mode: "reply", msg: m, all: true });
+  $("fwdBtn").onclick = () => openCompose({ mode: "forward", msg: m });
+  $("unreadBtn").onclick = () => patchId(m.id, { is_read: !m.is_read });
+  $("archBtn").onclick = () => patchId(m.id, { archived: !archived }, removeOnArchive);
+  $("delBtn").onclick = () => patchId(m.id, deleted ? { deleted: false, archived: false } : { deleted: true }, true);
+
+  $("quickReplyText").onkeydown = (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      $("quickReplyForm").requestSubmit();
+    }
+  };
+  $("quickReplyForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const text = $("quickReplyText").value.trim();
+    if (!text) return;
+    $("quickSendBtn").disabled = true;
+    try {
+      await api("POST", "/api/send", { reply_to_id: m.id, text });
+      $("quickReplyText").value = "";
+      toast("Reply sent");
+      loadStatus().catch(() => {});
+      selectMessage(m.id);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      $("quickSendBtn").disabled = false;
+    }
+  };
+
+  $("reader").querySelectorAll(".html-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.dataset.id;
+      const box = btn.closest(".msg-card").querySelector(".msg-content");
+      if (btn.dataset.showing === "1") {
+        const msg = t.messages.find((x) => x.id === id);
+        box.innerHTML = '<pre class="msg-text">' + esc(msg?.text_body || "(empty)") + "</pre>";
+        btn.textContent = "Show HTML";
+        btn.dataset.showing = "0";
+        return;
+      }
+      btn.disabled = true;
+      try {
+        let html = state.htmlCache.get(id);
+        if (html === undefined) {
+          const r = await fetch("/api/messages/" + encodeURIComponent(id) + "/html");
+          if (!r.ok) throw new Error("No HTML part");
+          html = safeEmailHtml(await r.text());
+          if (state.htmlCache.size >= 30) state.htmlCache.delete(state.htmlCache.keys().next().value);
+          state.htmlCache.set(id, html);
+        }
+        const iframe = document.createElement("iframe");
+        iframe.className = "msg-html";
+        iframe.setAttribute("sandbox", "");
+        iframe.setAttribute("referrerpolicy", "no-referrer");
+        iframe.srcdoc = html;
+        box.innerHTML = "";
+        box.appendChild(iframe);
+        btn.textContent = "Show text";
+        btn.dataset.showing = "1";
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  });
+}
+
+async function patchId(id, patch, removeFromList = false) {
+  try {
+    const updated = await api("PATCH", "/api/messages/" + encodeURIComponent(id), patch);
+    if (state.thread?.focus.id === id) state.thread.focus = updated;
+    if (removeFromList) {
+      state.messages = state.messages.filter((x) => x.id !== id);
+      if (state.selectedId === id) {
+        state.selectedId = null;
+        state.thread = null;
+        $("app").classList.remove("reading");
+      }
+    } else {
+      const idx = state.messages.findIndex((x) => x.id === id);
+      if (idx !== -1) state.messages[idx] = { ...state.messages[idx], ...patch };
+    }
+    renderList();
+    renderThread();
+    loadStatus().catch(() => {});
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function openCompose(cfg) {
+  state.composeMode = cfg;
+  const f = $("composeForm");
+  f.reset();
+  if (cfg.text) f.text.value = cfg.text;
+  $("composeErr").textContent = "";
+  const isNew = cfg.mode === "new";
+  const isReply = cfg.mode === "reply";
+  const isFwd = cfg.mode === "forward";
+  $("composeTitle").textContent = isNew ? "New message" : isFwd ? "Forward" : (cfg.all ? "Reply all" : "Reply");
+  $("toField").style.display = isReply ? "none" : "flex";
+  $("ccField").style.display = isReply ? "none" : "flex";
+  $("subjectField").style.display = isNew ? "flex" : "none";
+  $("attachField").style.display = isFwd ? "none" : "flex";
+  $("fwdAttachField").style.display = isFwd && cfg.msg?.attachments?.length ? "flex" : "none";
+  f.from.placeholder = state.status?.address || "";
+  $("modalBg").classList.add("open");
+  (isReply ? f.text : f.to).focus();
+}
+
+function closeCompose() {
+  $("modalBg").classList.remove("open");
+  state.composeMode = null;
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+
+$("composeBtn").onclick = () => openCompose({ mode: "new" });
+$("closeModal").onclick = closeCompose;
+$("cancelModal").onclick = closeCompose;
+$("modalBg").onclick = (e) => { if (e.target === $("modalBg")) closeCompose(); };
+
+$("composeForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const cfg = state.composeMode;
+  $("composeErr").textContent = "";
+  $("sendBtn").disabled = true;
+  try {
+    const body = {};
+    if (f.from.value.trim()) body.from = f.from.value.trim();
+    if (cfg.mode === "new") {
+      body.to = f.to.value.trim();
+      if (f.cc.value.trim()) body.cc = f.cc.value.trim();
+      body.subject = f.subject.value.trim();
+      body.text = f.text.value;
+    } else if (cfg.mode === "reply") {
+      body.reply_to_id = cfg.msg.id;
+      body.reply_all = !!cfg.all;
+      body.text = f.text.value;
+    } else if (cfg.mode === "forward") {
+      body.forward_id = cfg.msg.id;
+      body.to = f.to.value.trim();
+      if (f.cc.value.trim()) body.cc = f.cc.value.trim();
+      if (f.text.value.trim()) body.text = f.text.value;
+      if (cfg.msg?.attachments?.length) body.include_attachments = f.include_attachments.checked;
+    }
+    if (cfg.mode !== "forward" && f.files.files.length) {
+      body.attachments = [];
+      for (const file of f.files.files) {
+        body.attachments.push({
+          filename: file.name,
+          type: file.type || "application/octet-stream",
+          content_b64: await fileToBase64(file),
+        });
+      }
+    }
+    await api("POST", "/api/send", body);
+    closeCompose();
+    toast("Sent");
+    loadStatus().catch(() => {});
+    if (state.folder === "sent" || state.folder === "all") loadMessages();
+    else if (cfg.mode === "reply" && state.selectedId) selectMessage(state.selectedId);
+  } catch (err) {
+    $("composeErr").textContent = err.message;
+  } finally {
+    $("sendBtn").disabled = false;
+  }
+};
+
+// Command palette
+function paletteActions(q) {
+  const base = [
+    { label: "New message", kbd: "C", run: () => openCompose({ mode: "new" }) },
+    { label: "Go to Inbox", run: () => goFolder("inbox") },
+    { label: "Go to Unread", run: () => goFolder("unread") },
+    { label: "Go to Sent", run: () => goFolder("sent") },
+    { label: "Go to Archive", run: () => goFolder("archived") },
+    { label: "Go to Trash", run: () => goFolder("trash") },
+    { label: "Toggle Light / Dark theme", run: () => $("themeBtn").click() },
+    { label: "Refresh mailbox", run: () => { loadStatus().catch(() => {}); loadMessages(); } },
+  ];
+  if (state.thread) {
+    const m = state.thread.focus;
+    base.splice(1, 0,
+      { label: m.archived ? "Unarchive current message" : "Archive current message", kbd: "E", run: () => $("archBtn")?.click() },
+      { label: m.deleted_at ? "Restore from Trash" : "Move current message to Trash", run: () => $("delBtn")?.click() },
+    );
+  }
+  const needle = q.trim().toLowerCase();
+  const filtered = needle ? base.filter((a) => a.label.toLowerCase().includes(needle)) : base;
+  if (needle) {
+    filtered.push({ label: 'Search all mail for "' + q.trim() + '"', kbd: "↵", run: () => { $("searchInput").value = q.trim(); state.q = q.trim(); loadMessages(); } });
+  }
+  return filtered;
+}
+
+function renderPalette() {
+  const items = paletteActions($("paletteInput").value);
+  $("paletteList").innerHTML = items.map((a, i) =>
+    '<button type="button" class="palette-item' + (i === 0 ? " hi" : "") + '" data-i="' + i + '">' +
+      "<span>" + esc(a.label) + "</span>" + (a.kbd ? '<span class="kbd">' + esc(a.kbd) + "</span>" : "") +
+    "</button>"
+  ).join("");
+  $("paletteList").querySelectorAll("button").forEach((b) => {
+    b.onclick = () => { closePalette(); items[Number(b.dataset.i)].run(); };
+  });
+}
+
+function openPalette() {
+  $("paletteInput").value = "";
+  renderPalette();
+  $("paletteBg").classList.add("open");
+  $("paletteInput").focus();
+}
+function closePalette() { $("paletteBg").classList.remove("open"); }
+$("cmdBtn").onclick = openPalette;
+$("paletteBg").onclick = (e) => { if (e.target === $("paletteBg")) closePalette(); };
+$("paletteInput").oninput = renderPalette;
+$("paletteInput").onkeydown = (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const first = $("paletteList").querySelector("button");
+    if (first) first.click();
+  }
+};
+
+$("searchForm").onsubmit = (e) => {
+  e.preventDefault();
+  state.q = $("searchInput").value.trim();
+  loadMessages();
+};
+$("refreshBtn").onclick = () => { loadStatus().catch(() => {}); loadMessages(); };
+
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    return $("paletteBg").classList.contains("open") ? closePalette() : openPalette();
+  }
+  if ($("paletteBg").classList.contains("open")) {
+    if (e.key === "Escape") closePalette();
+    return;
+  }
+  if ($("modalBg").classList.contains("open")) {
+    if (e.key === "Escape") closeCompose();
+    return;
+  }
+  if (e.target.matches("input, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") { e.preventDefault(); $("searchInput").focus(); }
+  else if (e.key === "c") { e.preventDefault(); openCompose({ mode: "new" }); }
+  else if (e.key === "r" && state.thread) { e.preventDefault(); $("quickReplyText")?.focus(); }
+  else if (e.key === "e" && state.thread) { e.preventDefault(); $("archBtn")?.click(); }
+  else if ((e.key === "j" || e.key === "k") && state.messages.length) {
+    e.preventDefault();
+    const idx = state.messages.findIndex((m) => m.id === state.selectedId);
+    const next = e.key === "j"
+      ? (idx === -1 ? 0 : Math.min(state.messages.length - 1, idx + 1))
+      : (idx <= 0 ? 0 : idx - 1);
+    selectMessage(state.messages[next].id);
+  }
+});
+
+async function watchInbox() {
+  if (!(state.status?.features || []).includes("wait")) return;
+  let since = state.messages[0]?.created_at || state.serverDate || new Date().toISOString();
+  $("liveDot").classList.add("live");
+  for (;;) {
+    try {
+      const res = await api("GET", "/api/messages?folder=inbox&since=" + encodeURIComponent(since) + "&wait_ms=25000&limit=5");
+      if (res.messages?.length) {
+        since = res.messages[0].created_at || new Date().toISOString();
+        await loadStatus();
+        if (!state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "all")) {
+          await loadMessages();
+        }
+        toast("New mail: " + (res.messages[0].subject || "(no subject)"));
+      }
+    } catch {
+      $("liveDot").classList.remove("live");
+      await new Promise((r) => setTimeout(r, 5000));
+      $("liveDot").classList.add("live");
+    }
+  }
+}
+
+(async () => {
+  try {
+    await loadStatus();
+    await loadMessages();
+    watchInbox();
+  } catch (e) {
+    $("list").innerHTML = '<div class="empty">' + esc(e.message) + "</div>";
+  }
+})();
+</script>
+</body>
+</html>
+`;
+
 // ------------------------------------------------------------ commands
 
 async function main() {
@@ -1835,6 +3231,8 @@ async function main() {
   if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--save works only with read");
   if (screenshotting && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--screenshot works only with read");
   if (saving && screenshotting) die("--save and --screenshot can't be combined");
+  const uiOnly = ["eject", "port", "dir", "builtin", "no_open", "force"].find((k) => opts[k] !== undefined);
+  if (uiOnly && !["ui", "help", "-h", "--help", undefined].includes(cmd)) die(`--${uiOnly.replace(/_/g, "-")} works only with ui`);
   // "read --save <id>" / "read --screenshot <id>": the word after the flag was the id, not a path (ids have no dot or slash).
   if (saving && !pos.length && typeof opts.save === "string" && /^[\w-]+$/.test(opts.save)) {
     [pos[0], opts.save] = [opts.save, true];
@@ -1983,6 +3381,9 @@ async function main() {
 
     case "setup-check":
       return setupCheck(opts);
+
+    case "ui":
+      return runUi(pos, opts);
 
     case "archive":
     case "delete":
