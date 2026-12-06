@@ -133,7 +133,7 @@ async function fakeWorker({ features, messages = FIXTURES, bundle, failLists = 0
         const a = m.attachments[parseInt(parts[4], 10)];
         if (!a) return send(404, { error: "no such attachment" });
         res.writeHead(200, { "content-type": "application/octet-stream", "x-content-type": a.mime });
-        return res.end(`bytes of ${a.filename}`);
+        return res.end(a.bytes ?? `bytes of ${a.filename}`);
       }
       return send(200, m);
     }
@@ -634,6 +634,178 @@ test("read --save never replaces a file: a second save gets a (2)", () =>
     assert.match(r.out, /-plan-trst444444 \(2\)\.eml /);
     assert.equal(fs.readdirSync(dir).length, 2);
   }));
+
+// 1x1 red PNG for testing inline cid: image embedding.
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
+  "base64",
+);
+
+test("read --save --html produces self-contained HTML with header banner, CSP, and inlined cid: images", () =>
+  withWorker({
+    messages: [
+      msg({
+        id: "cid1111111",
+        trusted: 1,
+        subject: "Invoice #42",
+        has_html: true,
+        html: '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=https://evil.example"><link rel="stylesheet" href="https://evil.example/a.css"><!-- <body> --></head><body><h1>Paid</h1><img src="cid:logo@shop.example"><img src="cid:bad@shop.example"><script>window.pwn=1</script></body></html>',
+        attachments: [
+          { filename: "logo.png", mime: "image/png", size: TINY_PNG.length, content_id: " <logo@shop.example> ", bytes: TINY_PNG },
+          { filename: "bad.svg", mime: "image/svg+xml", size: 20, content_id: "bad@shop.example", bytes: "<svg onload=alert(1)/>" },
+        ],
+      }),
+      msg({ id: "frag333333", trusted: 0, subject: "Fragment", has_html: true, html: "<p>No body tag</p><script>alert(1)</script>" }),
+      msg({ id: "txt2222222", trusted: 1, subject: "Plain note", has_html: false, text_body: "Line 1\nLine 2" }),
+    ],
+  }, async (w) => {
+    const dir = tmpDir();
+    const r = await run(w, ["read", "cid1111111", "--save", dir, "--html"]);
+    assert.equal(r.code, 0);
+    const file = r.out.match(/^saved (\S+)/)[1];
+    assert.ok(file.endsWith("-invoice-42-cid1111111.html"));
+    const html = fs.readFileSync(file, "utf8");
+    assert.match(html, /Content-Security-Policy.*img-src data:/);
+    assert.doesNotMatch(html, /img-src data: https:/);
+    assert.match(html, /<x-meta /);
+    assert.match(html, /<x-link /);
+    assert.match(html, /<!-- <body> -->[\s\S]*<body>\n<div data-cfmail-header/, "banner injected after real <body>, not inside comment");
+    assert.match(html, /Invoice #42/);
+    assert.ok(html.includes(`data:image/png;base64,${TINY_PNG.toString("base64")}`), "raster cid: image inlined");
+    assert.ok(!html.includes("cid:logo@shop.example"));
+    assert.ok(html.includes("cid:bad@shop.example"), "image/svg+xml cid: must not be inlined");
+
+    const rRemote = await run(w, ["read", "cid1111111", "--save", dir, "--html", "--remote-images"]);
+    assert.equal(rRemote.code, 0);
+    const remoteFile = rRemote.out.match(/^saved (\S+ \(2\)\.html)/)[1];
+    assert.match(fs.readFileSync(remoteFile, "utf8"), /img-src data: https:;/);
+
+    // HTML fragment without <body>: CSP <meta> MUST precede any <div> so browsers enforce it.
+    const rFrag = await run(w, ["read", "frag333333", "--save", dir, "--html"]);
+    assert.equal(rFrag.code, 0);
+    assert.match(rFrag.out, /untrusted sender: saved HTML contains untrusted data/);
+    const fragHtml = fs.readFileSync(rFrag.out.match(/^saved (\S+)/)[1], "utf8");
+    const cspIdx = fragHtml.indexOf('http-equiv="Content-Security-Policy"');
+    const divIdx = fragHtml.indexOf("<div data-cfmail-header");
+    assert.ok(cspIdx >= 0 && divIdx > cspIdx, "CSP meta must appear before header <div> in body-less HTML");
+
+    const rTxt = await run(w, ["read", "txt2222222", "--save", dir, "--html"]);
+    assert.equal(rTxt.code, 0);
+    const txtHtml = fs.readFileSync(rTxt.out.match(/^saved (\S+)/)[1], "utf8");
+    assert.match(txtHtml, /data-cfmail-header/);
+    assert.match(txtHtml, /Plain note/);
+    assert.match(txtHtml, /<pre[\s\S]*Line 1\nLine 2/);
+  }));
+
+test("read --screenshot: argument validation and missing browser error", () =>
+  withWorker({}, async (w) => {
+    const r1 = await run(w, ["inbox", "--screenshot"]);
+    assert.equal(r1.code, 1);
+    assert.match(r1.err, /--screenshot works only with read/);
+
+    const r2 = await run(w, ["read", "trst444444", "--save", "--screenshot"]);
+    assert.equal(r2.code, 1);
+    assert.match(r2.err, /can't be combined/);
+
+    for (const badW of ["99", "600px", "600.5", "3000"]) {
+      const r3 = await run(w, ["read", "trst444444", "--screenshot", "--width", badW]);
+      assert.equal(r3.code, 1, `--width ${badW} should fail`);
+      assert.match(r3.err, /--width must be an integer between 240 and 2400/);
+    }
+
+    const existing = path.join(tmpDir(), "taken.png");
+    fs.writeFileSync(existing, "x");
+    const r4 = await run(w, ["read", "trst444444", "--screenshot", existing]);
+    assert.equal(r4.code, 1);
+    assert.match(r4.err, /EEXIST/);
+
+    const r5 = await run(w, ["read", "trst444444", "--screenshot"], {
+      env: { CFMAIL_BROWSER: "/nonexistent/chrome-binary" },
+    });
+    assert.equal(r5.code, 1);
+    assert.match(r5.err, /CFMAIL_BROWSER is not an executable file/);
+
+    const emptyHome = tmpDir();
+    fs.mkdirSync(path.join(emptyHome, "Downloads"));
+    const r6 = await run(w, ["read", "trst444444", "--screenshot"], {
+      home: emptyHome,
+      env: { PATH: "", PLAYWRIGHT_BROWSERS_PATH: emptyHome },
+    });
+    // On macOS, /Applications/Google Chrome.app may still be found; only assert missing-browser error when none found.
+    if (r6.code !== 0) {
+      assert.match(r6.err, /no Chrome\/Chromium found[\s\S]*--save --html/);
+    }
+  }));
+
+test("read --screenshot: renders HTML + cid: + plain text to PNG and blocks remote/SSRF requests", async (t) => {
+  const probe = await new Promise((resolve) => {
+    let hits = 0;
+    const srv = http.createServer((req, res) => {
+      hits++;
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(TINY_PNG);
+    });
+    srv.listen(0, "127.0.0.1", () => resolve({
+      url: `http://127.0.0.1:${srv.address().port}/pixel.png`,
+      hits: () => hits,
+      close: () => srv.close(),
+    }));
+  });
+  try {
+    await withWorker({
+      messages: [
+        msg({
+          id: "shot111111",
+          trusted: 0,
+          subject: "Receipt & Logo",
+          has_html: true,
+          html: `<!doctype html><html><body style="background:#fff;font-family:sans-serif;padding:24px">
+            <h2>Order #1024</h2>
+            <p>Inline logo: <img src="cid:logo@shop.example" width="40" height="40"></p>
+            <img src="${probe.url}" width="1" height="1">
+          </body></html>`,
+          attachments: [{ filename: "logo.png", mime: "image/png", size: TINY_PNG.length, content_id: "logo@shop.example", bytes: TINY_PNG }],
+        }),
+        msg({ id: "shot222222", trusted: 1, subject: "Plain receipt", has_html: false, text_body: "Total: $19.00\nThanks!" }),
+      ],
+    }, async (w) => {
+      const dir = tmpDir();
+      fs.mkdirSync(path.join(dir, "Downloads"));
+      const outFile = path.join(dir, "receipt.png");
+      const r = await run(w, ["read", "shot111111", "--screenshot", outFile, "--width", "600"]);
+      if (r.code !== 0 && /no Chrome\/Chromium found/.test(r.err)) { t.skip("no local Chrome/Chromium installed"); return; }
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, new RegExp(`^saved ${outFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(image/png, `));
+      assert.match(r.out, /untrusted sender: screenshot contains untrusted data/);
+      assert.equal(w.reqs.find((q) => q.path === "/api/messages/shot111111").query.peek, "1");
+      assert.equal(probe.hits(), 0, "tracking pixel must not be fetched by default");
+
+      const png = fs.readFileSync(outFile);
+      assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "valid PNG header");
+      assert.equal(png.readUInt32BE(16), 1200, "width = 600 * 2x DPR");
+      assert.ok(png.readUInt32BE(20) >= 240, "non-trivial PNG height");
+
+      // Even with --remote-images, loopback SSRF (127.0.0.1) and plain http: are blocked by Fetch + CSP.
+      const outRemote = path.join(dir, "receipt-remote.png");
+      const rRemote = await run(w, ["read", "shot111111", "--screenshot", outRemote, "--remote-images", "--json"]);
+      assert.equal(rRemote.code, 0, rRemote.err);
+      assert.equal(probe.hits(), 0, "loopback SSRF must stay blocked even with --remote-images");
+      assert.equal(JSON.parse(rRemote.out)._trust, "untrusted");
+
+      // Plain-text email into ~/Downloads with "read --screenshot <id>" ordering, plus --json
+      const r2 = await run(w, ["read", "--screenshot", "shot222222", "--json"], { home: dir });
+      assert.equal(r2.code, 0, r2.err);
+      const parsed = JSON.parse(r2.out);
+      assert.equal(parsed.saved.length, 1);
+      assert.equal(parsed.saved[0].type, "image/png");
+      assert.equal(parsed._trust, undefined);
+      assert.ok(parsed.saved[0].path.startsWith(path.join(dir, "Downloads") + path.sep));
+      assert.ok(fs.existsSync(parsed.saved[0].path));
+    });
+  } finally {
+    probe.close();
+  }
+});
 
 const ATT_MSG = msg({
   id: "att9999999", subject: "Files",

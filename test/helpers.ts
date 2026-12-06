@@ -77,7 +77,7 @@ interface EmlOpts {
   headers?: string[];
   text?: string;
   html?: string;
-  attachments?: { filename: string; type: string; content: string }[];
+  attachments?: { filename: string; type: string; content: string; contentId?: string }[];
 }
 
 const CF_PASS = "mx.cloudflare.net; dkim=pass header.d=example.org; spf=pass smtp.mailfrom=example.org; dmarc=pass header.from=example.org";
@@ -104,8 +104,9 @@ export function eml(o: EmlOpts = {}): string {
   if (!o.attachments?.length) return [...lines, body].join("\r\n");
   parts.push(body);
   for (const a of o.attachments) {
+    const cid = a.contentId ? `Content-ID: <${a.contentId}>\r\n` : "";
     parts.push(
-      `Content-Type: ${a.type}; name="${a.filename}"\r\nContent-Disposition: attachment; filename="${a.filename}"\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64(a.content)}`,
+      `Content-Type: ${a.type}; name="${a.filename}"\r\nContent-Disposition: ${a.contentId ? "inline" : "attachment"}; filename="${a.filename}"\r\n${cid}Content-Transfer-Encoding: base64\r\n\r\n${b64(a.content)}`,
     );
   }
   return [

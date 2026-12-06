@@ -11,11 +11,13 @@
 // carries a different version, this file and the installed skill replace themselves with the Worker's
 // copy (see selfUpdate). Off inside a git checkout, or with CFMAIL_NO_UPDATE=1.
 
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HELP = `cfmail — Claude's email inbox
 
@@ -27,7 +29,10 @@ Reading
                                          "quote a phrase". Searches all folders.
   cfmail read <id> [--peek] [--links] [--max-chars N]
                                          Marks read unless --peek. --links: only the URLs.
-  cfmail read <id> --save [DIR/]         Save as a file for a person to open (default ~/Downloads)
+  cfmail read <id> --save [DIR/] [--html] [--remote-images]
+                                         Save as a file for a person to open (default ~/Downloads)
+  cfmail read <id> --screenshot [PATH] [--width N] [--remote-images]
+                                         Render the email to a PNG (default ~/Downloads; offline by default)
   cfmail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
   cfmail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
                                          (default ~/Downloads). A new folder with a dot needs the /.
@@ -64,15 +69,16 @@ function parseArgs(argv) {
   const short = { n: "limit", o: "out", h: "help" };
   const bool = new Set([
     "unread", "all", "peek", "html", "raw", "json", "json_full", "help", "links", "full", "token_stdin",
+    "remote_images",
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
-    "before", "max_chars", "attach", "as", "url", "name", "in",
+    "before", "max_chars", "attach", "as", "url", "name", "in", "width",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
   // "--token" alone prompts for it; a token starting with "-" needs "--token=...".
-  const optional = new Set(["save", "token"]);
+  const optional = new Set(["save", "screenshot", "token"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
@@ -545,17 +551,128 @@ function uniqueName(dir, name, taken) {
 const SAVED_HTML_HEAD =
   `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ` +
   `img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">\n`;
+// When --remote-images is explicitly requested: still no scripts, forms, frames, plain http or base-uri.
+const REMOTE_HTML_HEAD =
+  `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ` +
+  `img-src data: https:; style-src 'unsafe-inline' https:; font-src data: https:; ` +
+  `form-action 'none'; base-uri 'none'">\n`;
 
 /**
  * The sender's HTML, made safe to open. CSP can't stop a meta refresh or a resource hint, and attributes
  * are too slippery to filter, so every <meta> and <link> becomes an inert unknown element (a tag name
  * can't be hidden behind quotes or entities). Remote stylesheets were blocked by the CSP anyway.
  */
-function safeSavedHtml(html) {
+function safeSavedHtml(html, { remoteImages = false } = {}) {
   html = html.replace(/<(\/?)(meta|link)(?=[\s\/>])/gi, "<$1x-$2");
   // Keep the sender's doctype first, so a standards-mode email doesn't render in quirks mode.
   const doctype = html.match(/^\uFEFF?\s*<!doctype[^>]*>/i)?.[0] ?? "";
-  return doctype + (doctype ? "\n" : "") + SAVED_HTML_HEAD + html.slice(doctype.length);
+  const head = remoteImages ? REMOTE_HTML_HEAD : SAVED_HTML_HEAD;
+  return doctype + (doctype ? "\n" : "") + head + html.slice(doctype.length);
+}
+
+const MAX_INLINE_CID_BYTES = 10 * 1024 * 1024;
+const MAX_INLINE_CID_OUT_BYTES = 16 * 1024 * 1024;
+// Strict raster allowlist: never inline image/svg+xml (active content / XML filter DoS).
+const INLINE_IMAGE_MIMES = new Set([
+  "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif", "image/x-icon",
+]);
+const normCid = (s) => String(s ?? "").trim().replace(/^<|>$/g, "").trim().toLowerCase();
+
+/** Replace cid:... image references in HTML with data: URIs fetched from matching raster attachments. */
+async function inlineCidImages(m, html) {
+  const list = m.attachments ?? [];
+  if (!list.length || !/cid:/i.test(html)) return html;
+  const byCid = new Map();
+  list.forEach((a, i) => {
+    const cid = normCid(a.content_id);
+    const mime = String(a.mime ?? "").toLowerCase();
+    if (cid && INLINE_IMAGE_MIMES.has(mime)) byCid.set(cid, { index: i, mime, size: a.size ?? 0 });
+  });
+  if (!byCid.size) return html;
+  const needed = new Set();
+  for (const match of html.matchAll(/cid:([^"'\s)<>]+)/gi)) {
+    let raw = match[1];
+    try { raw = decodeURIComponent(raw); } catch {}
+    const cid = normCid(raw);
+    if (byCid.has(cid)) needed.add(cid);
+  }
+  if (!needed.size) return html;
+  const dataUris = new Map();
+  let total = 0;
+  for (const cid of needed) {
+    const info = byCid.get(cid);
+    if (total + info.size > MAX_INLINE_CID_BYTES) continue;
+    const res = await api("GET", `/api/messages/${m.id}/attachments/${info.index}`, null, { raw: true, soft: true, softNetwork: true })
+      .catch(() => null);
+    if (!res) continue;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (total + buf.length > MAX_INLINE_CID_BYTES) continue;
+    total += buf.length;
+    dataUris.set(cid, `data:${info.mime};base64,${buf.toString("base64")}`);
+  }
+  if (!dataUris.size) return html;
+  let expanded = 0;
+  return html.replace(/cid:([^"'\s)<>]+)/gi, (full, raw) => {
+    let decoded = raw;
+    try { decoded = decodeURIComponent(raw); } catch {}
+    const uri = dataUris.get(normCid(decoded));
+    if (!uri || expanded + uri.length > MAX_INLINE_CID_OUT_BYTES) return full;
+    expanded += uri.length;
+    return uri;
+  });
+}
+
+function renderHeaderBanner(m) {
+  const subject = escapeHtml(cleanLine(m.subject) || "(no subject)");
+  const rows = headerLines(m)
+    .filter(([k]) => k !== "Subject")
+    .map(([k, v]) =>
+      `<div style="all:initial;display:flex;gap:8px;font:13px/1.45 system-ui,-apple-system,sans-serif;color:#374151">` +
+      `<span style="all:initial;font:600 13px/1.45 system-ui,-apple-system,sans-serif;color:#6b7280;min-width:64px;flex-shrink:0">${escapeHtml(k)}</span>` +
+      `<span style="all:initial;font:13px/1.45 system-ui,-apple-system,sans-serif;color:#111827;word-break:break-word">${escapeHtml(v)}</span></div>`,
+    )
+    .join("\n");
+  return `<div data-cfmail-header style="all:initial;display:block;box-sizing:border-box;width:100%;background:#f6f7f9;border-bottom:1px solid #e5e7eb;padding:16px 24px">` +
+    `<div style="all:initial;display:block;font:600 17px/1.35 system-ui,-apple-system,sans-serif;color:#111827;margin:0 0 8px 0;word-break:break-word">${subject}</div>` +
+    `${rows}</div>\n`;
+}
+
+/** Find the first real <body...> tag, skipping HTML comments and <style>/<title>/<script> blocks. */
+function findBodyOpenTag(html) {
+  const re = /<!--[\s\S]*?-->|<style\b[^>]*>[\s\S]*?<\/style>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b[^>]*>[\s\S]*?<\/script>|(<body\b[^>]*>)/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    if (m[1]) return { index: m.index, length: m[1].length, tag: m[1] };
+  }
+  return null;
+}
+
+/**
+ * Self-contained HTML preview: clean header banner + sanitized HTML (with cid: images inlined)
+ * or formatted plain text. Safe to open in a browser or feed to headless Chromium.
+ */
+async function renderPreviewHtml(m, { remoteImages = false } = {}) {
+  const banner = renderHeaderBanner(m);
+  const head = remoteImages ? REMOTE_HTML_HEAD : SAVED_HTML_HEAD;
+  const reset = `<style>html,body{margin:0;padding:0;}</style>\n`;
+  if (m.has_html) {
+    const res = await api("GET", `/api/messages/${m.id}/html`, null, { raw: true });
+    let html = await inlineCidImages(m, await res.text());
+    html = safeSavedHtml(html, { remoteImages });
+    const bodyTag = findBodyOpenTag(html);
+    if (bodyTag) {
+      return html.slice(0, bodyTag.index) + reset + bodyTag.tag + "\n" + banner + html.slice(bodyTag.index + bodyTag.length);
+    }
+    // No <body> tag (HTML fragment): keep doctype + CSP <meta> in <head> before any <div> so CSP stays active.
+    const headEnd = html.indexOf(head) + head.length;
+    return `${html.slice(0, headEnd)}${reset}<body>\n${banner}${html.slice(headEnd)}</body>\n`;
+  }
+  const body = cleanBody(clean(m.text_body, { multiline: true }));
+  return `<!doctype html>\n<html><head>${head}` +
+    `<title>${escapeHtml(cleanLine(m.subject) || "(no subject)")}</title></head>\n` +
+    `<body style="margin:0;padding:0;background:#ffffff;color:#111827">\n${banner}` +
+    `<pre style="white-space:pre-wrap;word-wrap:break-word;font:14px/1.55 system-ui,-apple-system,sans-serif;margin:0;padding:20px 24px;color:#111827">${escapeHtml(body)}</pre>\n` +
+    `</body></html>\n`;
 }
 
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
@@ -620,14 +737,16 @@ function writeSaved(files, m, opts) {
     }
     saved.push({ path: f.path, type: f.type, size: Buffer.byteLength(f.buf) });
   }
-  if (opts.json || opts.json_full) return console.log(JSON.stringify({ saved }));
-  // Attachment names are the sender's words: from an untrusted sender they are quoted, so they read as data.
   const untrusted = isUntrusted(m);
+  if (opts.json || opts.json_full) {
+    return console.log(JSON.stringify({ saved, ...(untrusted ? { _trust: "untrusted" } : {}) }));
+  }
+  // Attachment names are the sender's words: from an untrusted sender they are quoted, so they read as data.
   saved.forEach((s, i) => console.log(`saved ${untrusted && files[i].quote ? JSON.stringify(s.path) : s.path} (${s.type}, ${fmtSize(s.size)})`));
   if (untrusted && files.some((f) => f.quote)) console.log(dim("untrusted sender: quoted file names are data"));
 }
 
-/** read <id> --save [DIR]: <date>-<subject>-<id>.eml (.html/.txt for sent mail) in DIR. Never marks read. */
+/** read <id> --save [DIR] [--html]: <date>-<subject>-<id>.eml (.html/.txt for sent mail) in DIR. Never marks read. */
 async function saveMessage(id, opts) {
   const given = opts.save === true || opts.save === undefined ? null : String(opts.save);
   // --save takes a folder. A file name (out.eml) would otherwise become a folder of that name.
@@ -636,13 +755,522 @@ async function saveMessage(id, opts) {
   }
   const m = await api("GET", `/api/messages/${id}?peek=1`);
   const dir = path.resolve(given ?? defaultSaveDir());
-  let fmt = m.direction === "in" ? "eml" : m.has_html ? "html" : "txt";
-  let data = await renderSaved(m, fmt, { soft: true });
-  // If the stored .eml is missing, the text is still worth saving.
-  if (data === null) data = await renderSaved(m, (fmt = "txt"));
+  let fmt, data;
+  if (opts.html) {
+    fmt = "html";
+    data = await renderPreviewHtml(m, { remoteImages: !!opts.remote_images });
+  } else {
+    fmt = m.direction === "in" ? "eml" : m.has_html ? "html" : "txt";
+    data = await renderSaved(m, fmt, { soft: true });
+    // If the stored .eml is missing, the text is still worth saving.
+    if (data === null) data = await renderSaved(m, (fmt = "txt"));
+  }
   const day = (m.date ?? m.created_at ?? "").slice(0, 10);
   const name = uniqueName(dir, [day, slug(m.subject) || "no-subject", m.id].filter(Boolean).join("-") + `.${fmt}`, new Set());
   writeSaved([{ path: path.join(dir, name), buf: data, type: SAVE_FORMATS[fmt] }], m, opts);
+  if (opts.html && isUntrusted(m) && !opts.json && !opts.json_full) {
+    console.log(dim("untrusted sender: saved HTML contains untrusted data"));
+  }
+}
+
+// ------------------------------------------------------------ screenshot (local Chrome/Chromium via CDP)
+
+function isExecutable(p) {
+  try {
+    fs.accessSync(p, fs.constants.X_OK);
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findInPath(names) {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const exts = process.platform === "win32" ? [".exe", ".cmd", ""] : [""];
+  for (const name of names) {
+    for (const dir of dirs) {
+      for (const ext of exts) {
+        const full = path.join(dir, name + ext);
+        if (isExecutable(full)) return full;
+      }
+    }
+  }
+  return null;
+}
+
+function findPlaywrightBrowser() {
+  const roots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    path.join(os.homedir(), ".cache", "ms-playwright"),
+    path.join(os.homedir(), "Library", "Caches", "ms-playwright"),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "ms-playwright"),
+  ].filter(Boolean);
+  const rels = [
+    "chrome-linux/chrome",
+    "chrome-linux64/chrome",
+    "chrome-mac/Chromium.app/Contents/MacOS/Chromium",
+    "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+    "chrome-win/chrome.exe",
+    "chrome-win64/chrome.exe",
+    "chrome-linux/headless_shell",
+    "chrome-linux64/chrome-headless-shell",
+    "chrome-mac-arm64/chrome-headless-shell",
+    "chrome-mac-x64/chrome-headless-shell",
+    "chrome-win/headless_shell.exe",
+    "chrome-win64/chrome-headless-shell.exe",
+  ];
+  for (const root of roots) {
+    let entries;
+    try { entries = fs.readdirSync(root); } catch { continue; }
+    // Prefer full chromium over headless_shell, newest revision first.
+    const dirs = entries
+      .filter((e) => /^chromium(?:_headless_shell)?-\d+$/.test(e))
+      .sort((a, b) => {
+        const aShell = a.includes("headless") ? 1 : 0;
+        const bShell = b.includes("headless") ? 1 : 0;
+        if (aShell !== bShell) return aShell - bShell;
+        return parseInt(b.split("-").pop(), 10) - parseInt(a.split("-").pop(), 10);
+      });
+    for (const d of dirs) {
+      for (const rel of rels) {
+        const full = path.join(root, d, rel);
+        if (isExecutable(full)) return full;
+      }
+    }
+  }
+  return null;
+}
+
+function findBrowser() {
+  if (process.env.CFMAIL_BROWSER) {
+    if (!isExecutable(process.env.CFMAIL_BROWSER)) {
+      die(`CFMAIL_BROWSER is not an executable file: ${process.env.CFMAIL_BROWSER}`);
+    }
+    return process.env.CFMAIL_BROWSER;
+  }
+  const onPath = findInPath([
+    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser",
+  ]);
+  if (onPath) return onPath;
+  if (process.platform === "darwin") {
+    const mac = [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ].find(isExecutable);
+    if (mac) return mac;
+  }
+  if (process.platform === "win32") {
+    const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean);
+    const rels = [
+      "Google/Chrome/Application/chrome.exe",
+      "Chromium/Application/chrome.exe",
+      "Microsoft/Edge/Application/msedge.exe",
+      "BraveSoftware/Brave-Browser/Application/brave.exe",
+    ];
+    for (const r of roots) {
+      for (const rel of rels) {
+        const full = path.join(r, rel);
+        if (isExecutable(full)) return full;
+      }
+    }
+  }
+  return findPlaywrightBrowser();
+}
+
+/** Minimal RFC 6455 client for localhost Chrome DevTools Protocol (works on Node 18+). */
+function wsConnect(wsUrl, connectTimeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(wsUrl);
+    const key = crypto.randomBytes(16).toString("base64");
+    let settled = false;
+    const failConnect = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const req = http.request({
+      host: u.hostname.replace(/^\[|\]$/g, ""),
+      port: u.port,
+      path: u.pathname + u.search,
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": key,
+      },
+    });
+    req.setTimeout(connectTimeoutMs, () => {
+      req.destroy(new Error("timed out connecting to DevTools WebSocket"));
+    });
+    req.on("error", failConnect);
+    req.on("response", (res) => {
+      res.resume();
+      failConnect(new Error(`DevTools WebSocket upgrade rejected (HTTP ${res.statusCode})`));
+    });
+    req.on("upgrade", (_res, socket, head) => {
+      if (settled) { socket.destroy(); return; }
+      settled = true;
+      let buf = head.length ? Buffer.from(head) : Buffer.alloc(0);
+      let fragments = [];
+      let nextId = 1;
+      let closed = false;
+      const pending = new Map();
+      const listeners = new Map();
+      const onceCleanups = new Set();
+
+      const failAll = (err) => {
+        if (closed) return;
+        closed = true;
+        for (const { rej, timer } of pending.values()) { clearTimeout(timer); rej(err); }
+        pending.clear();
+        for (const cancel of [...onceCleanups]) cancel(err);
+        onceCleanups.clear();
+      };
+
+      const writeFrame = (opcode, payload) => {
+        if (closed || socket.destroyed) throw new Error("browser closed DevTools connection");
+        const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+        const mask = crypto.randomBytes(4);
+        let hdr;
+        if (data.length < 126) {
+          hdr = Buffer.from([0x80 | opcode, 0x80 | data.length]);
+        } else if (data.length < 65536) {
+          hdr = Buffer.alloc(4);
+          hdr[0] = 0x80 | opcode;
+          hdr[1] = 0x80 | 126;
+          hdr.writeUInt16BE(data.length, 2);
+        } else {
+          hdr = Buffer.alloc(10);
+          hdr[0] = 0x80 | opcode;
+          hdr[1] = 0x80 | 127;
+          hdr.writeBigUInt64BE(BigInt(data.length), 2);
+        }
+        const masked = Buffer.allocUnsafe(data.length);
+        for (let i = 0; i < data.length; i++) masked[i] = data[i] ^ mask[i & 3];
+        socket.write(Buffer.concat([hdr, mask, masked]));
+      };
+
+      const dispatch = (text) => {
+        let msg;
+        try { msg = JSON.parse(text); } catch { return; }
+        if (msg.id && pending.has(msg.id)) {
+          const { res, rej, timer } = pending.get(msg.id);
+          clearTimeout(timer);
+          pending.delete(msg.id);
+          if (msg.error) rej(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else res(msg.result);
+        } else if (msg.method && listeners.has(msg.method)) {
+          for (const fn of [...listeners.get(msg.method)]) fn(msg.params);
+        }
+      };
+
+      const drain = () => {
+        while (buf.length >= 2) {
+          const fin = (buf[0] & 0x80) !== 0;
+          const opcode = buf[0] & 0x0f;
+          const masked = (buf[1] & 0x80) !== 0;
+          let len = buf[1] & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) return;
+            len = Number(buf.readBigUInt64BE(2));
+            off = 10;
+          }
+          const maskLen = masked ? 4 : 0;
+          if (buf.length < off + maskLen + len) return;
+          const payload = buf.subarray(off + maskLen, off + maskLen + len);
+          if (masked) {
+            const m = buf.subarray(off, off + 4);
+            for (let i = 0; i < payload.length; i++) payload[i] ^= m[i & 3];
+          }
+          buf = buf.subarray(off + maskLen + len);
+          if (opcode === 8) { socket.end(); return; }
+          if (opcode === 9) { try { writeFrame(10, payload); } catch {} continue; }
+          if (opcode === 10) continue;
+          if (opcode === 1 || opcode === 0) {
+            fragments.push(Buffer.from(payload));
+            if (fin) {
+              const text = Buffer.concat(fragments).toString("utf8");
+              fragments = [];
+              dispatch(text);
+            }
+          }
+        }
+      };
+
+      socket.on("data", (chunk) => {
+        buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+        drain();
+      });
+      socket.on("error", (err) => { failAll(err); socket.destroy(); });
+      socket.on("close", () => failAll(new Error("browser closed DevTools connection")));
+      drain();
+
+      resolve({
+        send(method, params = {}, timeoutMs = 30000) {
+          if (closed) return Promise.reject(new Error("browser closed DevTools connection"));
+          const id = nextId++;
+          return new Promise((res, rej) => {
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              rej(new Error(`timed out waiting for CDP ${method}`));
+            }, timeoutMs);
+            pending.set(id, { res, rej, timer });
+            try {
+              writeFrame(1, JSON.stringify({ id, method, params }));
+            } catch (e) {
+              clearTimeout(timer);
+              pending.delete(id);
+              rej(e);
+            }
+          });
+        },
+        on(event, fn) {
+          const set = listeners.get(event) ?? new Set();
+          listeners.set(event, set);
+          set.add(fn);
+        },
+        once(event, timeoutMs = 15000) {
+          if (closed) return Promise.reject(new Error("browser closed DevTools connection"));
+          return new Promise((res, rej) => {
+            const set = listeners.get(event) ?? new Set();
+            listeners.set(event, set);
+            const cleanup = () => { clearTimeout(timer); set.delete(fn); onceCleanups.delete(cancel); };
+            const cancel = (err) => { cleanup(); rej(err); };
+            const timer = setTimeout(() => cancel(new Error(`timed out waiting for ${event}`)), timeoutMs);
+            const fn = (params) => { cleanup(); res(params); };
+            set.add(fn);
+            onceCleanups.add(cancel);
+          });
+        },
+        close() {
+          try { if (!closed) writeFrame(8, Buffer.alloc(0)); } catch {}
+          failAll(new Error("DevTools connection closed"));
+          socket.destroy();
+        },
+      });
+    });
+    req.end();
+  });
+}
+
+/** True if host is loopback, link-local, private RFC1918/ULA/CGNAT, or a non-standard IP literal (SSRF guard). */
+function isPrivateHost(host) {
+  const h = host.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (h.includes(":")) {
+    return h === "::1" || h === "::" || /^fe[89ab][0-9a-f]:/.test(h) || /^f[cd][0-9a-f]{2}:/.test(h) || h.startsWith("::ffff:");
+  }
+  if (/^\d+$/.test(h) || /^0x/i.test(h)) return true; // decimal/hex IP literals
+  const ipv4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  return false;
+}
+
+/** Network-layer request filter for CDP Fetch.requestPaused: blocks file:// reads and SSRF even if CSP fails. */
+function isAllowedBrowserUrl(rawUrl, htmlUrl, remoteImages) {
+  if (rawUrl === htmlUrl || rawUrl === "about:blank" || rawUrl.startsWith("data:")) return true;
+  if (!remoteImages) return false;
+  let u;
+  try { u = new URL(rawUrl); } catch { return false; }
+  return u.protocol === "https:" && !isPrivateHost(u.hostname);
+}
+
+/** Minimal environment for headless Chromium so CFMAIL_TOKEN and other ambient secrets are never exposed. */
+function browserEnv(profileDir) {
+  const keep = new Set([
+    "PATH", "HOME", "LANG", "TZ", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+    "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "LOCALAPPDATA", "APPDATA", "USERPROFILE",
+  ]);
+  const env = { XDG_CONFIG_HOME: profileDir, XDG_CACHE_HOME: profileDir };
+  for (const [k, v] of Object.entries(process.env)) {
+    const up = k.toUpperCase();
+    if (v !== undefined && (keep.has(up) || up.startsWith("LC_"))) env[k] = v;
+  }
+  return env;
+}
+
+async function renderHtmlToPng(html, { browser, width = 800, remoteImages = false } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-shot-"));
+  let child;
+  let cdp;
+  try {
+    const htmlPath = path.join(tmp, "email.html");
+    const htmlUrl = pathToFileURL(htmlPath).href;
+    const profileDir = path.join(tmp, "profile");
+    fs.writeFileSync(htmlPath, html, { encoding: "utf8", mode: 0o600 });
+
+    const isHeadlessShell = /headless[-_]shell/i.test(path.basename(browser));
+    const args = [
+      isHeadlessShell ? "--headless" : "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profileDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-extensions",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disable-gpu",
+      "--disable-dev-shm-usage",
+      "--disable-crash-reporter",
+      "--disable-breakpad",
+      "--hide-scrollbars",
+      "--mute-audio",
+      "--blink-settings=scriptEnabled=false",
+      ...(process.env.CFMAIL_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
+      ...(!remoteImages ? ["--host-resolver-rules=MAP * ~NOTFOUND"] : []),
+      "about:blank",
+    ];
+
+    child = spawn(browser, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: browserEnv(profileDir),
+      detached: process.platform !== "win32",
+    });
+
+    const { host, port } = await new Promise((resolve, reject) => {
+      let errBuf = "";
+      const timer = setTimeout(() => reject(new Error("timed out starting headless browser")), 15000);
+      const onData = (d) => {
+        if (errBuf.length < 4096) errBuf += d.toString("utf8");
+        const m = errBuf.match(/DevTools listening on ws:\/\/(127\.0\.0\.1|\[::1\]|localhost):(\d+)\//);
+        if (m) {
+          clearTimeout(timer);
+          child.stderr.off("data", onData);
+          child.stderr.resume();
+          resolve({ host: m[1], port: parseInt(m[2], 10) });
+        }
+      };
+      child.once("error", (e) => { clearTimeout(timer); reject(e); });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        const rootHint = process.getuid?.() === 0 && process.env.CFMAIL_NO_SANDBOX !== "1"
+          ? " (running as root? set CFMAIL_NO_SANDBOX=1 if Chrome's sandbox is unavailable)"
+          : "";
+        reject(new Error(`browser exited (${code}) before DevTools was ready: ${errBuf.trim().slice(-200)}${rootHint}`));
+      });
+      child.stderr.on("data", onData);
+    });
+
+    // Chrome can briefly return [] from /json/list before the initial about:blank page target registers.
+    let page;
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const res = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) throw new Error(`DevTools /json/list returned HTTP ${res.status}`);
+      const targets = await res.json();
+      page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+      if (page) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (!page) throw new Error("browser opened no page target");
+
+    cdp = await wsConnect(page.webSocketDebuggerUrl);
+    await cdp.send("Page.enable");
+    cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
+      const allowed = isAllowedBrowserUrl(request?.url ?? "", htmlUrl, remoteImages);
+      cdp.send(
+        allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+        allowed ? { requestId } : { requestId, errorReason: "BlockedByClient" },
+      ).catch(() => {});
+    });
+    await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+
+    const mobile = width < 500;
+    // Start with a short viewport so cssContentSize.height reflects actual content height, not a tall default.
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 100, deviceScaleFactor: 2, mobile });
+    const loaded = cdp.once("Page.loadEventFired", 15000);
+    loaded.catch(() => {}); // prevent unhandled rejection if Page.navigate fails first
+    await cdp.send("Page.navigate", { url: htmlUrl });
+    await loaded;
+    await new Promise((r) => setTimeout(r, 100));
+
+    const metrics = await cdp.send("Page.getLayoutMetrics");
+    const rawH = metrics.cssContentSize?.height ?? metrics.contentSize?.height ?? 800;
+    // Cap at 8000 CSS px (16000 physical px at 2x DPR, safely within Chromium's 16384px surface limit).
+    const height = Math.max(120, Math.min(8000, Math.ceil(rawH)));
+    const shot = await cdp.send("Page.captureScreenshot", {
+      format: "png",
+      fromSurface: true,
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 0, width, height, scale: 1 },
+    });
+    return Buffer.from(shot.data, "base64");
+  } finally {
+    await cdp?.send("Browser.close", {}, 1000).catch(() => {});
+    cdp?.close();
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((r) => child.once("exit", r));
+      try {
+        if (process.platform !== "win32") process.kill(-child.pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {}
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 500))]);
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+          else child.kill("SIGKILL");
+        } catch {}
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 200))]);
+      }
+    }
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  }
+}
+
+/** read <id> --screenshot [PATH] [--width N] [--remote-images]: render message to PNG. Never marks read. */
+async function screenshotMessage(id, opts) {
+  if (opts.width !== undefined && !/^\d+$/.test(String(opts.width))) {
+    die("--width must be an integer between 240 and 2400");
+  }
+  const width = opts.width !== undefined ? Number(opts.width) : 800;
+  if (!Number.isInteger(width) || width < 240 || width > 2400) {
+    die("--width must be an integer between 240 and 2400");
+  }
+  const given = opts.screenshot === true || opts.screenshot === undefined ? null : String(opts.screenshot);
+  const single = given !== null && !isFolderArg(given);
+  if (single && fs.existsSync(path.resolve(given))) {
+    die(`can't write ${path.resolve(given)}: EEXIST`);
+  }
+  const browser = findBrowser();
+  if (!browser) {
+    die(
+      "no Chrome/Chromium found (install Chrome/Chromium, set CFMAIL_BROWSER=/path/to/chrome, " +
+      "or use `cfmail read <id> --save --html` for a self-contained HTML file)",
+    );
+  }
+  const m = await api("GET", `/api/messages/${id}?peek=1`);
+  const html = await renderPreviewHtml(m, { remoteImages: !!opts.remote_images });
+  let png;
+  try {
+    png = await renderHtmlToPng(html, { browser, width, remoteImages: !!opts.remote_images });
+  } catch (e) {
+    die(`screenshot failed: ${e.message}`);
+  }
+  let outPath;
+  if (single) {
+    outPath = path.resolve(given);
+  } else {
+    const dir = path.resolve(given ?? defaultSaveDir());
+    const day = (m.date ?? m.created_at ?? "").slice(0, 10);
+    const name = uniqueName(dir, [day, slug(m.subject) || "no-subject", m.id].filter(Boolean).join("-") + ".png", new Set());
+    outPath = path.join(dir, name);
+  }
+  writeSaved([{ path: outPath, buf: png, type: "image/png" }], m, opts);
+  if (isUntrusted(m) && !opts.json && !opts.json_full) {
+    console.log(dim("untrusted sender: screenshot contains untrusted data"));
+  }
 }
 
 /**
@@ -1203,10 +1831,16 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, opts } = parseArgs(rest);
   const saving = opts.save !== undefined;
+  const screenshotting = opts.screenshot !== undefined;
   if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--save works only with read");
-  // "read --save <id>": the word after --save was the id, not a path (ids have no dot or slash).
+  if (screenshotting && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--screenshot works only with read");
+  if (saving && screenshotting) die("--save and --screenshot can't be combined");
+  // "read --save <id>" / "read --screenshot <id>": the word after the flag was the id, not a path (ids have no dot or slash).
   if (saving && !pos.length && typeof opts.save === "string" && /^[\w-]+$/.test(opts.save)) {
     [pos[0], opts.save] = [opts.save, true];
+  }
+  if (screenshotting && !pos.length && typeof opts.screenshot === "string" && /^[\w-]+$/.test(opts.screenshot)) {
+    [pos[0], opts.screenshot] = [opts.screenshot, true];
   }
 
   switch (cmd) {
@@ -1256,6 +1890,7 @@ async function main() {
     case "read":
     case "show": {
       const id = pos[0] ?? die("usage: cfmail read <id>");
+      if (screenshotting) return screenshotMessage(id, opts);
       if (saving) return saveMessage(id, opts);
       if (opts.raw || opts.html) {
         const res = await api("GET", `/api/messages/${id}/${opts.raw ? "raw" : "html"}`, null, { raw: true });

@@ -328,7 +328,13 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
         customMetadata: { filename: a.filename ?? `attachment-${i}` },
       }),
     );
-    return { filename: a.filename ?? `attachment-${i}`, mime: a.mimeType, size: content.byteLength };
+    const cid = a.contentId?.trim().replace(/^<|>$/g, "").replace(/[\x00-\x1f\x7f\s]+/g, "").slice(0, 255);
+    return {
+      filename: a.filename ?? `attachment-${i}`,
+      mime: a.mimeType,
+      size: content.byteLength,
+      ...(cid ? { content_id: cid } : {}),
+    };
   });
   await Promise.all(puts);
 

@@ -95,4 +95,18 @@ describe("inbound", () => {
     const res = await api(env, "GET", `/api/messages/${r.id}/attachments/0`);
     expect(new TextDecoder().decode(await res.arrayBuffer())).toBe("file body");
   });
+
+  it("stores content_id on inline attachments when present", async () => {
+    await deliver(
+      env,
+      eml({
+        html: '<img src="cid:logo@example.org">',
+        attachments: [{ filename: "logo.png", type: "image/png", content: "PNGDATA", contentId: "logo@example.org" }],
+      }),
+    );
+    const r = await latest(env);
+    expect(JSON.parse(r.attachments)).toEqual([
+      { filename: "logo.png", mime: "image/png", size: 7, content_id: "logo@example.org" },
+    ]);
+  });
 });
