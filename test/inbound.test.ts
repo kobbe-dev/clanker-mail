@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, apiJson, clearDb, deliver, eml, latest, makeEnv } from "./helpers";
+import { api, apiJson, clearDb, db, deliver, eml, latest, makeEnv } from "./helpers";
 
 const ZWNJ = String.fromCharCode(0x200c);
 const NBSP = String.fromCharCode(0xa0);
@@ -38,7 +38,7 @@ describe("inbound", () => {
     const raw = eml({ messageId: "same@example.net" });
     await deliver(env, raw);
     await deliver(env, raw);
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<{ n: number }>();
+    const n = await db(env).first<{ n: number }>("SELECT COUNT(*) AS n FROM messages");
     expect(n!.n).toBe(1);
   });
 

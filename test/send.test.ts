@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, apiJson, b64, clearDb, deliver, eml, latest, makeEnv, row, runScheduled } from "./helpers";
+import { api, apiJson, b64, clearDb, db, deliver, eml, latest, makeEnv, row, runScheduled } from "./helpers";
 
 const count = async (env: any, where = "1=1") =>
-  (await env.DB.prepare(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`).first()).n as number;
+  (await db(env).first<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`))!.n;
 
 describe("send: quota, failures, allowlist", () => {
   beforeEach(() => clearDb(makeEnv().env));
@@ -161,9 +161,8 @@ describe("forward", () => {
   it("refuses oversized originals with FORWARD_TOO_LARGE", async () => {
     const { env, sent } = makeEnv();
     const orig = await inbound(env);
-    await env.DB.prepare("UPDATE messages SET attachments = ? WHERE id = ?")
-      .bind(JSON.stringify([{ filename: "huge.bin", mime: "application/octet-stream", size: 19 * 1024 * 1024 }]), orig.id)
-      .run();
+    const huge = [{ filename: "huge.bin", mime: "application/octet-stream", size: 19 * 1024 * 1024 }];
+    await db(env).run("UPDATE messages SET attachments = ? WHERE id = ?", JSON.stringify(huge), orig.id);
     const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net" });
     expect([r.__status, r.code]).toEqual([413, "FORWARD_TOO_LARGE"]);
     expect(r.error).toContain("include_attachments=false");
@@ -201,7 +200,7 @@ describe("trash vs quota, purge", () => {
     const recentIn = await latest(env);
     const out = await apiJson(env, "POST", "/api/send", { to: "a@example.net", subject: "s", text: "body", html: "<p>body</p>" });
     const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
-    for (const id of [oldIn.id, out.id]) await env.DB.prepare("UPDATE messages SET deleted_at = ? WHERE id = ?").bind(old, id).run();
+    for (const id of [oldIn.id, out.id]) await db(env).run("UPDATE messages SET deleted_at = ? WHERE id = ?", old, id);
     await api(env, "DELETE", `/api/messages/${recentIn.id}`);
 
     await runScheduled(env);

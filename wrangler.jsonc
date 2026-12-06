@@ -42,13 +42,10 @@
   // Hourly purge (50 rows per run) of messages that have been in the trash for 30+ days.
   "triggers": { "crons": ["17 * * * *"] },
 
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "agent-mail",
-      "migrations_dir": "migrations"
-    }
-  ],
+  // The mailbox's database: a single SQLite-backed Durable Object (src/mailbox.ts). It creates and
+  // migrates its own schema, so there is nothing to provision or apply on deploy.
+  "durable_objects": { "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
 
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "agent-mail" }]
 }

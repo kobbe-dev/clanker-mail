@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { api, apiJson, deliver, eml, latest, makeEnv, runScheduled, TOKEN } from "./helpers";
+import { api, apiJson, db, deliver, eml, latest, makeEnv, runScheduled, TOKEN } from "./helpers";
 import type { Env } from "../src/index";
 
 const CF_PASS = (d: string) => `mx.cloudflare.net; dkim=pass header.d=${d}; spf=pass smtp.mailfrom=${d}; dmarc=pass header.from=${d}`;
@@ -40,7 +40,7 @@ async function approve(
 }
 
 async function clear(e: Env) {
-  await e.DB.batch([e.DB.prepare("DELETE FROM messages"), e.DB.prepare("DELETE FROM devices"), e.DB.prepare("DELETE FROM pairings")]);
+  await db(e).batch(["DELETE FROM messages"], ["DELETE FROM devices"], ["DELETE FROM pairings"]);
 }
 
 describe("email login (pairing)", () => {
@@ -72,7 +72,7 @@ describe("email login (pairing)", () => {
     expect(st.status).toBe(200);
     expect((await st.json() as any).auth).toEqual({ kind: "device", device_id: p.device_id, device_name: "laptop" });
 
-    const row = await env.DB.prepare("SELECT * FROM devices").first<any>();
+    const row = await db(env).first<any>("SELECT * FROM devices");
     expect(row.token_hash).not.toContain(p.token.slice(4));
     expect(row.last_used_at).not.toBeNull();
   });
@@ -95,7 +95,7 @@ describe("email login (pairing)", () => {
     await approve(own, s.code, "research@agent.example.com"); // reachable with send --as
     expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
     // Mail that didn't approve anything is stored like any other.
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<any>();
+    const n = await db(env).first<any>("SELECT COUNT(*) AS n FROM messages");
     expect(n.n).toBe(7);
   });
 
@@ -119,16 +119,16 @@ describe("email login (pairing)", () => {
   it("keeps the approval when creating the device fails, so the next poll can retry", async () => {
     const s = await post(env, "/pair/start", {});
     await approve(env, s.code);
-    await env.DB.prepare("ALTER TABLE devices RENAME TO devices_off").run();
+    await db(env).run("ALTER TABLE devices RENAME TO devices_off");
     try {
       expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).__status).toBe(500);
     } finally {
-      await env.DB.prepare("ALTER TABLE devices_off RENAME TO devices").run();
+      await db(env).run("ALTER TABLE devices_off RENAME TO devices");
     }
     const p = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
     expect(p.status).toBe("approved");
     expect(p.token).toMatch(/^cfm_/);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<any>()).n).toBe(1);
+    expect((await db(env).first<any>("SELECT COUNT(*) AS n FROM devices")).n).toBe(1);
     expect((await api(env, "GET", "/api/status", undefined, p.token)).status).toBe(200);
   });
 
@@ -143,11 +143,11 @@ describe("email login (pairing)", () => {
 
   it("expired pairings can't be approved or polled, and the cron removes them", async () => {
     const s = await post(env, "/pair/start", {});
-    await env.DB.prepare("UPDATE pairings SET expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    await db(env).run("UPDATE pairings SET expires_at = ?", new Date(Date.now() - 1000).toISOString());
     await approve(env, s.code);
     expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).__status).toBe(410);
     await runScheduled(env);
-    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM pairings").first<any>()).n).toBe(0);
+    expect((await db(env).first<any>("SELECT COUNT(*) AS n FROM pairings")).n).toBe(0);
   });
 
   it("caps pending logins per IP", async () => {

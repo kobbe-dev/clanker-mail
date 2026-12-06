@@ -3,13 +3,13 @@
 An email address for agents: a Cloudflare Worker that receives mail (Email Routing → `email()` handler) and sends it (Email Sending `send_email` binding), plus a REST API, the `cfmail` CLI, and a Claude Code skill.
 
 ```
-inbound:  sender → claude@agent.yourdomain → Email Routing → Worker email() → D1 (metadata, text) + R2 (raw .eml, html, attachments)
+inbound:  sender → claude@agent.yourdomain → Email Routing → Worker email() → Durable Object SQLite (metadata, text) + R2 (raw .eml, html, attachments)
 outbound: cfmail → Worker /api/send (bearer token) → env.EMAIL.send() → recipient
 ```
 
 | Path | What |
 |---|---|
-| `src/`, `migrations/`, `wrangler.jsonc` | The Worker (repo root, so the Deploy button can use the repo as is) |
+| `src/`, `wrangler.jsonc` | The Worker (repo root, so the Deploy button can use the repo as is) |
 | `cli/cfmail` | Zero-dependency Node CLI |
 | `skill/email/SKILL.md` | Claude Code skill |
 
@@ -21,7 +21,7 @@ The Worker bundles the CLI, the skill and `install.sh` at deploy time and serves
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/agent-mail)
 
-This copies the repo into your GitHub account, creates the D1 database and R2 bucket, and asks for the settings (stored as Worker secrets):
+This copies the repo into your GitHub account, creates the R2 bucket and the mailbox's Durable Object, and asks for the settings (stored as Worker secrets):
 
 | Setting | |
 |---|---|
@@ -39,7 +39,7 @@ Then open the Worker's URL (`https://agent-mail.<subdomain>.workers.dev`). It sh
 
 Upgrading a clone from before the Worker moved to the repo root: run `./deploy.sh` once (it moves `worker/config.env` for you). It turns the old vars into secrets; until then a plain `npm run deploy` would deploy without your settings.
 
-`deploy.sh` creates D1 and R2, applies migrations, deploys with the settings as secrets, keeps or generates the admin token (`API_TOKEN`, printed once when generated), and logs this machine in with a device token of its own. Because settings are secrets, a plain `npm run deploy` later keeps them.
+`deploy.sh` creates the R2 bucket, deploys with the settings as secrets, keeps or generates the admin token (`API_TOKEN`, printed once when generated), and logs this machine in with a device token of its own. Because settings are secrets, a plain `npm run deploy` later keeps them.
 
 ### Then, in the Cloudflare dashboard (both options)
 
@@ -102,8 +102,10 @@ The machine gets its own token in `~/.config/cfmail/config.json` (mode 600). No 
 
 Update the Worker; the CLI and skill follow on their next run.
 
-- **Deploy button copy:** pull this repo into your copy (`git pull https://github.com/tordrt/agent-mail main && git push`). Workers Builds redeploys on push and applies migrations.
+- **Deploy button copy:** pull this repo into your copy (`git pull https://github.com/tordrt/agent-mail main && git push`). Workers Builds redeploys on push; the mailbox's Durable Object updates its own schema.
 - **Clone:** `git pull && ./deploy.sh`. Once `./deploy.sh` has run on the current layout, `npm run deploy` works too: settings are secrets and survive it. Before that, a plain `npm run deploy` would deploy without your settings.
+
+Coming from a version that stored mail in D1: the mailbox now lives in a Durable Object and starts empty, and so does the 24h send count. Mail and logged-in machines in D1 are not copied over, so run `cfmail login` again on each machine (`./deploy.sh` does it for the one it runs on). Once you don't need it, delete the database with `npx wrangler d1 delete agent-mail`; the old messages' files in the R2 bucket (`raw/`, `html/`, `att/`) can go too.
 
 Self-update only replaces installed copies: never when the file or its folder is a symlink, inside a clone of this repo, or in a read-only folder. `CFMAIL_NO_UPDATE=1` turns it off. A skill installed with a custom `CFMAIL_SKILL_DIR` is only updated while that variable is set. It checks that the downloaded file's hash matches the version the Worker advertised.
 
@@ -148,7 +150,6 @@ Trash never refunds send quota: trashed sent mail still counts, and the hourly p
 
 ```bash
 cp .dev.vars.example .dev.vars   # then fill in FROM_ADDRESS, TRUSTED_SENDERS, ...
-npx wrangler d1 migrations apply agent-mail --local
 # Local dev only loads the secrets listed in wrangler.jsonc, and the optional admin token isn't one, so pass it as a var:
 npx wrangler dev --var API_TOKEN:devtoken-devtoken
 # simulate inbound mail:
@@ -159,7 +160,7 @@ CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken-devtoken cli/cfmail inbox
 ## Tests
 
 ```bash
-npm test             # Worker (vitest with local D1/R2 via Miniflare), then the CLI against a fake API
+npm test             # Worker (vitest with a local Durable Object and R2 via Miniflare), then the CLI against a fake API
 npm run typecheck
 ```
 

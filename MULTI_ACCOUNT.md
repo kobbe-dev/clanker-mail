@@ -40,3 +40,5 @@ What shipped fixes the `wait` race (`wait --to`) and the identity point (`--as`,
 **Closest to the mailbox design:** chekusu/mails (implicit mailbox from the envelope recipient) and rusintez/cfmail (catch-all, one domain per deployment). This design adds three things neither has: `+tag` folding, per-mailbox threading, and reply-from-delivered-address. Mailroom replies to catch-all mail from the inbox's own address instead.
 
 **Why not one Durable Object per mailbox (agentic-inbox)?** It needs explicit creation, a data migration away from D1, fan-out for `--mailbox '*'` and the global quota, and Durable Object migrations in the Deploy button. Its benefits are isolation, which you don't need, and push. Push would make `wait` instant, and could be added later as a thin notification Durable Object without moving the data.
+
+(Since then the data has moved from D1 into a single SQLite-backed Durable Object for the whole deployment, `src/mailbox.ts`. That is still one database, not one per mailbox, so the points above stand, except that push can now live in that same object.)

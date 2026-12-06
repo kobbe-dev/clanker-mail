@@ -1,5 +1,6 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
 import worker, { type Env } from "../src/index";
+import { Db } from "../src/mailbox";
 
 export const TOKEN = "testtoken-0123456789";
 export const SELF_ADDR = "claude@agent.example.com";
@@ -124,19 +125,21 @@ export function b64(s: string): string {
   return btoa(bin);
 }
 
+/** Direct access to the mailbox database, for setup and assertions. */
+export const db = (e: Env) => Db.of(e.MAILBOX);
+
 export async function clearDb(e: Env) {
-  await e.DB.prepare("DELETE FROM messages").run();
+  await db(e).run("DELETE FROM messages");
 }
 
 /** Insert a bare row directly, for list/cursor tests. */
 export async function insertRow(e: Env, r: { id: string; created_at: string; direction?: string; from_addr?: string; subject?: string }) {
-  await e.DB.prepare(
+  await db(e).run(
     `INSERT INTO messages (id, direction, thread_id, from_addr, subject, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(r.id, r.direction ?? "in", r.id, r.from_addr ?? "x@example.net", r.subject ?? r.id, r.created_at, r.created_at)
-    .run();
+    ...[r.id, r.direction ?? "in", r.id, r.from_addr ?? "x@example.net", r.subject ?? r.id, r.created_at, r.created_at],
+  );
 }
 
-export const row = (e: Env, id: string) => e.DB.prepare("SELECT * FROM messages WHERE id = ?").bind(id).first<any>();
+export const row = (e: Env, id: string) => db(e).first<any>("SELECT * FROM messages WHERE id = ?", id);
 export const latest = (e: Env, direction = "in") =>
-  e.DB.prepare("SELECT * FROM messages WHERE direction = ? ORDER BY created_at DESC, id DESC LIMIT 1").bind(direction).first<any>();
+  db(e).first<any>("SELECT * FROM messages WHERE direction = ? ORDER BY created_at DESC, id DESC LIMIT 1", direction);

@@ -1,0 +1,129 @@
+import { DurableObject } from "cloudflare:workers";
+
+/**
+ * The mailbox's database: one SQLite-backed Durable Object per deployment. It only stores rows; the
+ * Worker does the mail handling and talks to it through `Db`. Single-threaded, so a statement like the
+ * send-quota reservation can't interleave with another write.
+ */
+export class Mailbox extends DurableObject {
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    ctx.blockConcurrencyWhile(async () => migrate(ctx.storage));
+  }
+
+  /** Run one statement and return its rows (empty for writes without RETURNING). */
+  query(sql: string, binds: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql.exec(sql, ...binds).toArray();
+  }
+
+  /** Run statements in one transaction: all of them apply, or none do and the error is thrown. */
+  batch(statements: [string, SqlStorageValue[]][]): Record<string, SqlStorageValue>[][] {
+    return this.ctx.storage.transactionSync(() => statements.map(([sql, binds]) => this.query(sql, binds)));
+  }
+}
+
+// Append only: each entry runs once, in order, inside a transaction. Never edit one that has shipped.
+const MIGRATIONS = [
+  `CREATE TABLE messages (
+    id              TEXT PRIMARY KEY,            -- our id (short, url-safe)
+    direction       TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    message_id      TEXT,                        -- RFC 5322 Message-ID, no angle brackets
+    in_reply_to     TEXT,                        -- no angle brackets
+    refs            TEXT,                        -- space separated, no angle brackets
+    thread_id       TEXT NOT NULL,
+    from_addr       TEXT NOT NULL,
+    from_name       TEXT,
+    to_addrs        TEXT NOT NULL DEFAULT '[]',  -- JSON array of addresses
+    cc_addrs        TEXT NOT NULL DEFAULT '[]',
+    reply_to        TEXT,                        -- Reply-To address, if any
+    subject         TEXT NOT NULL DEFAULT '',
+    text_body       TEXT NOT NULL DEFAULT '',
+    has_html        INTEGER NOT NULL DEFAULT 0,
+    snippet         TEXT NOT NULL DEFAULT '',
+    date            TEXT NOT NULL,               -- ISO 8601, header Date or receive time
+    created_at      TEXT NOT NULL,               -- ISO 8601, when we stored it
+    is_read         INTEGER NOT NULL DEFAULT 0,
+    archived        INTEGER NOT NULL DEFAULT 0,
+    trusted         INTEGER NOT NULL DEFAULT 0,  -- 1 = allowlisted sender AND DMARC pass
+    auth            TEXT,                        -- JSON {spf, dkim, dmarc}
+    envelope_to     TEXT,                        -- RCPT TO for inbound
+    attachments     TEXT NOT NULL DEFAULT '[]',  -- JSON [{filename, mime, size}]
+    size            INTEGER NOT NULL DEFAULT 0,
+    recipient_count INTEGER NOT NULL DEFAULT 0,  -- outbound: to + cc, counted against DAILY_SEND_LIMIT
+    deleted_at      TEXT,                        -- NULL = not in trash
+    forwarded_from  TEXT                         -- our id of the forwarded message
+  );
+  CREATE INDEX idx_messages_thread ON messages (thread_id, date);
+  CREATE INDEX idx_messages_msgid ON messages (message_id);
+  CREATE INDEX idx_messages_created ON messages (created_at DESC, id DESC);
+  CREATE INDEX idx_messages_from ON messages (from_addr, created_at DESC);
+  CREATE INDEX idx_messages_deleted ON messages (deleted_at) WHERE deleted_at IS NOT NULL;
+  -- Email Routing may redeliver: dedupe inbound by Message-ID + envelope recipient.
+  CREATE UNIQUE INDEX idx_messages_dedupe ON messages (message_id, envelope_to)
+    WHERE direction = 'in' AND message_id IS NOT NULL;
+
+  -- One row per paired machine (cfmail login). Only the SHA-256 of its token is stored; revoking deletes the row.
+  CREATE TABLE devices (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    token_hash      TEXT NOT NULL UNIQUE,        -- hex SHA-256 of the bearer token
+    created_at      TEXT NOT NULL,
+    last_used_at    TEXT,                        -- updated at most hourly
+    approved_by     TEXT NOT NULL                -- the trusted address that emailed the code, or 'admin-token'
+  );
+
+  -- A cfmail login waiting for its code to arrive by email from a trusted sender.
+  CREATE TABLE pairings (
+    id              TEXT PRIMARY KEY,
+    code            TEXT NOT NULL UNIQUE,        -- 8 chars, no dash, uppercase
+    poll_hash       TEXT NOT NULL UNIQUE,        -- hex SHA-256 of the secret the CLI polls with
+    device_name     TEXT NOT NULL,
+    ip              TEXT,
+    created_at      TEXT NOT NULL,
+    expires_at      TEXT NOT NULL,
+    approved_at     TEXT,
+    approved_by     TEXT
+  );
+  CREATE INDEX idx_pairings_expires ON pairings (expires_at);`,
+];
+
+function migrate(storage: DurableObjectStorage): void {
+  const sql = storage.sql;
+  sql.exec(`CREATE TABLE IF NOT EXISTS _schema (version INTEGER NOT NULL)`);
+  const version = (sql.exec(`SELECT MAX(version) AS v FROM _schema`).one().v as number | null) ?? 0;
+  for (let v = version; v < MIGRATIONS.length; v++) {
+    storage.transactionSync(() => {
+      sql.exec(MIGRATIONS[v]);
+      sql.exec(`INSERT INTO _schema (version) VALUES (?)`, v + 1);
+    });
+  }
+}
+
+type Row = Record<string, any>;
+
+/** The Worker's handle on the mailbox database. Each call is one round trip to the Durable Object. */
+export class Db {
+  constructor(private stub: DurableObjectStub<Mailbox>) {}
+
+  static of(ns: DurableObjectNamespace<Mailbox>): Db {
+    return new Db(ns.get(ns.idFromName("mailbox")));
+  }
+
+  async all<T = Row>(sql: string, ...binds: unknown[]): Promise<T[]> {
+    return (await this.stub.query(sql, binds as SqlStorageValue[])) as T[];
+  }
+
+  /** The first row. Every row is sent back, so add LIMIT 1 unless the WHERE clause matches at most one. */
+  async first<T = Row>(sql: string, ...binds: unknown[]): Promise<T | null> {
+    return (await this.all<T>(sql, ...binds))[0] ?? null;
+  }
+
+  async run(sql: string, ...binds: unknown[]): Promise<void> {
+    await this.all(sql, ...binds);
+  }
+
+  /** Statements as [sql, ...binds], run in one transaction. Returns each statement's rows. */
+  async batch(...statements: [string, ...unknown[]][]): Promise<Row[][]> {
+    return this.stub.batch(statements.map(([sql, ...binds]) => [sql, binds as SqlStorageValue[]]));
+  }
+}

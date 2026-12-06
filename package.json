@@ -10,7 +10,7 @@
       "Workers",
       "Email Routing",
       "Email Sending",
-      "D1",
+      "Durable Objects",
       "R2"
     ],
     "bindings": {
@@ -29,7 +29,7 @@
     }
   },
   "scripts": {
-    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "deploy": "wrangler deploy",
     "dev": "wrangler dev",
     "test": "vitest run && node --test cli/test/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test"

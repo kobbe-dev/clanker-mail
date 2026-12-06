@@ -1,8 +1,11 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
 import { CLI, SKILL, bundleVersions, installScript, setupPage } from "./dist";
+import { Db, type Mailbox } from "./mailbox";
+
+export { Mailbox } from "./mailbox";
 
 export interface Env {
-  DB: D1Database;
+  MAILBOX: DurableObjectNamespace<Mailbox>;
   BUCKET: R2Bucket;
   EMAIL: SendEmail;
   /** Optional admin token: accepted as a bearer token, and the only one that can mint devices directly. */
@@ -15,6 +18,8 @@ export interface Env {
   FORWARD_TO: string;
   BLOCKED_ATTACHMENT_EXT?: string;
 }
+
+const db = (env: Env) => Db.of(env.MAILBOX);
 
 const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
@@ -243,23 +248,21 @@ async function findThread(
 ): Promise<string | null> {
   if (candidates.length) {
     const ph = candidates.map(() => "?").join(",");
-    const row = await env.DB.prepare(
+    const row = await db(env).first<{ thread_id: string }>(
       `SELECT thread_id FROM messages WHERE message_id IN (${ph}) ORDER BY created_at DESC LIMIT 1`,
-    )
-      .bind(...candidates)
-      .first<{ thread_id: string }>();
+      ...candidates,
+    );
     if (row) return row.thread_id;
   }
   // Fallback: a "Re:" from someone we emailed with the same base subject.
   if (/^\s*re\s*:/i.test(subject)) {
-    const row = await env.DB.prepare(
+    const row = await db(env).all<{ thread_id: string; subject: string }>(
       `SELECT thread_id, subject FROM messages
        WHERE direction = 'out' AND to_addrs LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 20`,
-    )
-      .bind(`%"${likeEscape(fromAddr.toLowerCase())}"%`)
-      .all<{ thread_id: string; subject: string }>();
+      `%"${likeEscape(fromAddr.toLowerCase())}"%`,
+    );
     const base = stripRe(subject).toLowerCase();
-    const hit = row.results.find((r) => stripRe(r.subject).toLowerCase() === base);
+    const hit = row.find((r) => stripRe(r.subject).toLowerCase() === base);
     if (hit) return hit.thread_id;
   }
   return null;
@@ -275,11 +278,11 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const envelopeTo = message.to.toLowerCase();
 
   if (messageId) {
-    const dup = await env.DB.prepare(
+    const dup = await db(env).first(
       `SELECT id FROM messages WHERE direction = 'in' AND message_id = ? AND envelope_to = ?`,
-    )
-      .bind(messageId, envelopeTo)
-      .first();
+      messageId,
+      envelopeTo,
+    );
     if (dup) return; // redelivery
   }
 
@@ -318,36 +321,33 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const now = new Date().toISOString();
   const date = parsed.date && !isNaN(Date.parse(parsed.date)) ? new Date(parsed.date).toISOString() : now;
 
-  await env.DB.prepare(
+  await db(env).run(
     `INSERT OR IGNORE INTO messages (id, direction, message_id, in_reply_to, refs, thread_id, from_addr, from_name,
       to_addrs, cc_addrs, reply_to, subject, text_body, has_html, snippet, date, created_at, trusted, auth,
       envelope_to, attachments, size)
      VALUES (?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      id,
-      messageId,
-      inReplyTo,
-      refs.join(" ") || null,
-      threadId,
-      fromAddr,
-      from.name || null,
-      JSON.stringify(flatten(parsed.to).map((a) => a.address.toLowerCase())),
-      JSON.stringify(flatten(parsed.cc).map((a) => a.address.toLowerCase())),
-      flatten(parsed.replyTo)[0]?.address.toLowerCase() ?? null,
-      subject,
-      text,
-      parsed.html ? 1 : 0,
-      snippetOf(text),
-      date,
-      now,
-      trusted ? 1 : 0,
-      JSON.stringify(auth),
-      envelopeTo,
-      JSON.stringify(attachments),
-      message.rawSize,
-    )
-    .run();
+    id,
+    messageId,
+    inReplyTo,
+    refs.join(" ") || null,
+    threadId,
+    fromAddr,
+    from.name || null,
+    JSON.stringify(flatten(parsed.to).map((a) => a.address.toLowerCase())),
+    JSON.stringify(flatten(parsed.cc).map((a) => a.address.toLowerCase())),
+    flatten(parsed.replyTo)[0]?.address.toLowerCase() ?? null,
+    subject,
+    text,
+    parsed.html ? 1 : 0,
+    snippetOf(text),
+    date,
+    now,
+    trusted ? 1 : 0,
+    JSON.stringify(auth),
+    envelopeTo,
+    JSON.stringify(attachments),
+    message.rawSize,
+  );
 
   const forwardTo = setting(env.FORWARD_TO);
   if (forwardTo) {
@@ -390,7 +390,7 @@ interface OutAttachment {
 type Row = Record<string, any>;
 
 async function getMessage(env: Env, id: string): Promise<Row> {
-  const row = await env.DB.prepare(`SELECT * FROM messages WHERE id = ?`).bind(id).first<Row>();
+  const row = await db(env).first<Row>(`SELECT * FROM messages WHERE id = ?`, id);
   if (!row) throw new HttpError(404, `no message ${id}`);
   return row;
 }
@@ -659,37 +659,35 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   const limit = sendLimit(env);
   const storedText = text ?? htmlToText(html ?? "");
   const attMeta = attachments.map((a) => ({ filename: a.filename, mime: a.type, size: a.content.byteLength }));
-  const reserved = await env.DB.prepare(
+  const reserved = await db(env).all(
     `INSERT INTO messages (id, direction, in_reply_to, refs, thread_id, from_addr, from_name, to_addrs, cc_addrs,
       subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count, attachments,
       forwarded_from)
      SELECT ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?
-     WHERE (SELECT COALESCE(SUM(recipient_count), 0) FROM messages WHERE direction = 'out' AND created_at > ?) + ? <= ?`,
-  )
-    .bind(
-      id,
-      normMsgId(headers["In-Reply-To"]),
-      parseRefs(headers["References"]).join(" ") || null,
-      threadId ?? id,
-      self,
-      env.FROM_NAME || null,
-      JSON.stringify(to),
-      JSON.stringify(cc),
-      subject,
-      storedText,
-      html ? 1 : 0,
-      snippetOf(storedText),
-      now,
-      now,
-      recipients,
-      JSON.stringify(attMeta),
-      forwardedFrom,
-      since,
-      recipients,
-      limit,
-    )
-    .run();
-  if (!reserved.meta.changes) {
+     WHERE (SELECT COALESCE(SUM(recipient_count), 0) FROM messages WHERE direction = 'out' AND created_at > ?) + ? <= ?
+     RETURNING id`,
+    id,
+    normMsgId(headers["In-Reply-To"]),
+    parseRefs(headers["References"]).join(" ") || null,
+    threadId ?? id,
+    self,
+    env.FROM_NAME || null,
+    JSON.stringify(to),
+    JSON.stringify(cc),
+    subject,
+    storedText,
+    html ? 1 : 0,
+    snippetOf(storedText),
+    now,
+    now,
+    recipients,
+    JSON.stringify(attMeta),
+    forwardedFrom,
+    since,
+    recipients,
+    limit,
+  );
+  if (!reserved.length) {
     throw new HttpError(429, `daily send limit (${limit} recipients / 24h) would be exceeded`, "DAILY_LIMIT");
   }
 
@@ -715,9 +713,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
         : {}),
     });
   } catch (e: any) {
-    await env.DB.prepare(`DELETE FROM messages WHERE id = ?`)
-      .bind(id)
-      .run()
+    await db(env).run(`DELETE FROM messages WHERE id = ?`, id)
       .catch((err) => console.error(`failed to release reserved row ${id} after send error`, err));
     throw new HttpError(502, `send failed: ${e?.message ?? e}`, e?.code);
   }
@@ -725,7 +721,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   // The mail is out. From here on, never report failure — a retry would send it twice.
   const messageId = normMsgId(result.messageId);
   try {
-    await env.DB.prepare(`UPDATE messages SET message_id = ? WHERE id = ?`).bind(messageId, id).run();
+    await db(env).run(`UPDATE messages SET message_id = ? WHERE id = ?`, messageId, id);
     const puts: Promise<unknown>[] = [];
     if (html) puts.push(env.BUCKET.put(`html/${id}.html`, html));
     attachments.forEach((a, i) =>
@@ -773,7 +769,7 @@ function parseCursor(v: string): [string, string] {
 }
 
 const BULK_MAX = 500;
-const BULK_CHUNK = 90; // D1 allows 100 bound parameters per statement
+const BULK_CHUNK = 90; // Durable Object SQLite allows 100 bound parameters per statement
 
 async function handleBulk(env: Env, body: any): Promise<Response> {
   const ids = body?.ids;
@@ -798,12 +794,14 @@ async function handleBulk(env: Env, body: any): Promise<Response> {
   for (let i = 0; i < unique.length; i += BULK_CHUNK) {
     const chunk = unique.slice(i, i + BULK_CHUNK);
     const ph = chunk.map(() => "?").join(",");
-    const [existing, res] = await env.DB.batch([
-      env.DB.prepare(`SELECT id FROM messages WHERE id IN (${ph})`).bind(...chunk),
-      env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id IN (${ph})`).bind(...binds, ...chunk),
-    ]);
-    for (const r of existing.results as { id: string }[]) found.add(r.id);
-    updated += res.meta.changes ?? 0;
+    // SQLite counts every matched row as changed, so the returned ids are both the updated and the found ones.
+    const rows = await db(env).all<{ id: string }>(
+      `UPDATE messages SET ${sets.join(", ")} WHERE id IN (${ph}) RETURNING id`,
+      ...binds,
+      ...chunk,
+    );
+    for (const r of rows) found.add(r.id);
+    updated += rows.length;
   }
   return json({ updated, missing: unique.filter((x) => !found.has(x)) });
 }
@@ -811,20 +809,19 @@ async function handleBulk(env: Env, body: any): Promise<Response> {
 /** Permanently drop content of messages that have been in the trash for 30+ days. */
 async function purgeTrash(env: Env, now = Date.now()): Promise<number> {
   const cutoff = new Date(now - TRASH_RETENTION_MS).toISOString();
-  // Small batches: each row costs a few R2/D1 subrequests, and a Worker invocation has a subrequest cap. The cron
-  // runs hourly, so a large backlog still clears within a day or two.
+  // Small batches: each row costs a few R2 and database subrequests, and a Worker invocation has a subrequest cap.
+  // The cron runs hourly, so a large backlog still clears within a day or two.
   // Outbound rows stay (the send quota sums them) but lose their body; skip ones already blanked.
-  const rows = await env.DB.prepare(
+  const rows = await db(env).all<{ id: string; direction: string }>(
     `SELECT id, direction FROM messages
      WHERE deleted_at IS NOT NULL AND deleted_at < ? AND (direction = 'in' OR text_body != '' OR snippet != ''
        OR has_html = 1 OR attachments != '[]')
      ORDER BY RANDOM() -- rows that keep failing must not starve the rest
      LIMIT 50`,
-  )
-    .bind(cutoff)
-    .all<{ id: string; direction: string }>();
+    cutoff,
+  );
   let purged = 0;
-  for (const r of rows.results) {
+  for (const r of rows) {
     // One row that keeps failing must not block the rest of the batch.
     try {
       const keys = [`raw/${r.id}.eml`, `html/${r.id}.html`];
@@ -836,13 +833,12 @@ async function purgeTrash(env: Env, now = Date.now()): Promise<number> {
       } while (cursor);
       await env.BUCKET.delete(keys);
       if (r.direction === "in") {
-        await env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(r.id).run();
+        await db(env).run(`DELETE FROM messages WHERE id = ?`, r.id);
       } else {
-        await env.DB.prepare(
+        await db(env).run(
           `UPDATE messages SET text_body = '', snippet = '', has_html = 0, attachments = '[]' WHERE id = ?`,
-        )
-          .bind(r.id)
-          .run();
+          r.id,
+        );
       }
       purged++;
     } catch (e) {
@@ -860,7 +856,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
 
   if (path === "/api/status" && method === "GET") {
     const since = new Date(Date.now() - 86_400_000).toISOString();
-    const s = await env.DB.prepare(
+    const s = await db(env).first<Row>(
       `SELECT
         SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
         SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL AND trusted = 1) AS unread_trusted,
@@ -868,9 +864,8 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
         SUM(direction = 'out' AND deleted_at IS NULL) AS sent,
         SUM(CASE WHEN direction = 'out' AND created_at > ? THEN recipient_count ELSE 0 END) AS recipients_24h
        FROM messages`,
-    )
-      .bind(since)
-      .first<Row>();
+      since,
+    );
     return json({
       address: setting(env.FROM_ADDRESS),
       api_version: API_VERSION,
@@ -955,8 +950,8 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     const limit = Math.min(Math.max(parseInt(p.get("limit") ?? "20", 10) || 20, 1), 200);
     const sql = `SELECT ${LIST_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
       ORDER BY created_at DESC, id DESC LIMIT ?`;
-    const rows = await env.DB.prepare(sql).bind(...binds, limit).all<Row>();
-    const messages = rows.results.map((r) => {
+    const rows = await db(env).all<Row>(sql, ...binds, limit);
+    const messages = rows.map((r) => {
       const { envelope_to, ...rest } = withDelivered(env, decodeRow(r));
       return rest;
     });
@@ -977,13 +972,12 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
 
   if (parts[1] === "threads" && parts.length === 3 && method === "GET") {
     const deleted = url.searchParams.get("include_deleted") === "1" ? "" : " AND deleted_at IS NULL";
-    const rows = await env.DB.prepare(
+    const rows = await db(env).all<Row>(
       `SELECT * FROM messages WHERE thread_id = ?${deleted} ORDER BY created_at ASC, id ASC`,
-    )
-      .bind(parts[2])
-      .all<Row>();
-    if (!rows.results.length) throw new HttpError(404, `no thread ${parts[2]}`);
-    return json({ thread_id: parts[2], messages: rows.results.map((r) => withDelivered(env, decodeRow(r))) });
+      parts[2],
+    );
+    if (!rows.length) throw new HttpError(404, `no thread ${parts[2]}`);
+    return json({ thread_id: parts[2], messages: rows.map((r) => withDelivered(env, decodeRow(r))) });
   }
 
   if (parts[1] === "messages" && parts[2]) {
@@ -993,7 +987,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     if (!sub && method === "GET") {
       const row = await getMessage(env, id);
       if (!row.is_read && url.searchParams.get("peek") !== "1") {
-        await env.DB.prepare(`UPDATE messages SET is_read = 1 WHERE id = ?`).bind(id).run();
+        await db(env).run(`UPDATE messages SET is_read = 1 WHERE id = ?`, id);
         row.is_read = 1;
       }
       return json(withDelivered(env, decodeRow(row)));
@@ -1002,9 +996,11 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     if (!sub && method === "DELETE") {
       // Soft delete only: the row stays (outbound rows count toward the send quota), purged after 30 days.
       await getMessage(env, id);
-      await env.DB.prepare(`UPDATE messages SET deleted_at = COALESCE(deleted_at, ?) WHERE id = ?`)
-        .bind(new Date().toISOString(), id)
-        .run();
+      await db(env).run(
+        `UPDATE messages SET deleted_at = COALESCE(deleted_at, ?) WHERE id = ?`,
+        new Date().toISOString(),
+        id,
+      );
       return json(decodeRow(await getMessage(env, id)));
     }
 
@@ -1020,7 +1016,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
         else sets.push("deleted_at = NULL");
       }
       if (!sets.length) throw new HttpError(400, "nothing to update (is_read, archived, deleted)");
-      await env.DB.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id).run();
+      await db(env).run(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`, ...binds, id);
       return json(decodeRow(await getMessage(env, id)));
     }
 
@@ -1107,18 +1103,19 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
   }
   if (token.startsWith(DEVICE_PREFIX)) {
     try {
-      const d = await env.DB.prepare(`SELECT id, name, last_used_at FROM devices WHERE token_hash = ?`)
-        .bind(await sha256Hex(token))
-        .first<{ id: string; name: string; last_used_at: string | null }>();
+      const d = await db(env).first<{ id: string; name: string; last_used_at: string | null }>(
+        `SELECT id, name, last_used_at FROM devices WHERE token_hash = ?`,
+        await sha256Hex(token),
+      );
       if (d) {
         const now = Date.now();
         if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
-          await env.DB.prepare(`UPDATE devices SET last_used_at = ? WHERE id = ?`).bind(new Date(now).toISOString(), d.id).run();
+          await db(env).run(`UPDATE devices SET last_used_at = ? WHERE id = ?`, new Date(now).toISOString(), d.id);
         }
         return { kind: "device", id: d.id, name: d.name };
       }
     } catch (e) {
-      console.error("device lookup failed (migrations applied?)", e);
+      console.error("device lookup failed", e);
     }
   }
   return json({ error: "unauthorized" }, 401);
@@ -1127,9 +1124,10 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
 async function createDevice(env: Env, name: string, approvedBy: string) {
   const id = newId();
   const token = randomSecret(DEVICE_PREFIX);
-  await env.DB.prepare(`INSERT INTO devices (id, name, token_hash, created_at, approved_by) VALUES (?, ?, ?, ?, ?)`)
-    .bind(id, name, await sha256Hex(token), new Date().toISOString(), approvedBy)
-    .run();
+  await db(env).run(
+    `INSERT INTO devices (id, name, token_hash, created_at, approved_by) VALUES (?, ?, ?, ?, ?)`,
+    ...[id, name, await sha256Hex(token), new Date().toISOString(), approvedBy],
+  );
   return { device_id: id, device_name: name, token };
 }
 
@@ -1172,7 +1170,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const expires = new Date(now + PAIR_TTL_MS).toISOString();
-  await env.DB.prepare(`DELETE FROM pairings WHERE expires_at <= ?`).bind(nowIso).run();
+  await db(env).run(`DELETE FROM pairings WHERE expires_at <= ?`, nowIso);
 
   const secret = randomSecret("cfp_");
   const pollHash = await sha256Hex(secret);
@@ -1181,15 +1179,15 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
     let changes: number;
     try {
       // Caps and insert are one statement, so concurrent starts can't all slip under them.
-      const r = await env.DB.prepare(
+      const r = await db(env).all(
         `INSERT INTO pairings (id, code, poll_hash, device_name, ip, created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM pairings WHERE expires_at > ?) < ?
-           AND (SELECT COUNT(*) FROM pairings WHERE expires_at > ? AND ip = ?) < ?`,
-      )
-        .bind(newId(), code, pollHash, name, ip, nowIso, expires, nowIso, MAX_PENDING_PAIRINGS, nowIso, ip, MAX_PENDING_PER_IP)
-        .run();
-      changes = r.meta.changes;
+           AND (SELECT COUNT(*) FROM pairings WHERE expires_at > ? AND ip = ?) < ?
+         RETURNING id`,
+        ...[newId(), code, pollHash, name, ip, nowIso, expires, nowIso, MAX_PENDING_PAIRINGS, nowIso, ip, MAX_PENDING_PER_IP],
+      );
+      changes = r.length;
     } catch (e: any) {
       if (/UNIQUE/i.test(String(e?.message))) continue; // code collision: draw another
       throw e;
@@ -1213,21 +1211,29 @@ async function pairPoll(req: Request, env: Env): Promise<Response> {
   if (typeof poll_secret !== "string" || !poll_secret) throw new HttpError(400, "missing poll_secret");
   const hash = await sha256Hex(poll_secret);
   const nowIso = new Date().toISOString();
-  // Creating the device and deleting the pairing is one transaction (a D1 batch): a failure leaves the
+  // Creating the device and deleting the pairing is one transaction: a failure leaves the
   // approval for the next poll, and a second (or racing) poll finds nothing left to claim.
   const id = newId();
   const token = randomSecret(DEVICE_PREFIX);
-  const [ins, del] = await env.DB.batch([
-    env.DB.prepare(
+  const [ins, del] = await db(env).batch(
+    [
       `INSERT INTO devices (id, name, token_hash, created_at, approved_by)
-       SELECT ?, device_name, ?, ?, approved_by FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ?`,
-    ).bind(id, await sha256Hex(token), nowIso, hash, nowIso),
-    env.DB.prepare(
+       SELECT ?, device_name, ?, ?, approved_by FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ?
+       RETURNING id`,
+      id,
+      await sha256Hex(token),
+      nowIso,
+      hash,
+      nowIso,
+    ],
+    [
       `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, approved_by`,
-    ).bind(hash, nowIso),
-  ]);
-  const claimed = del.results[0] as { device_name: string; approved_by: string } | undefined;
-  if (ins.meta.changes && claimed) {
+      hash,
+      nowIso,
+    ],
+  );
+  const claimed = del[0] as { device_name: string; approved_by: string } | undefined;
+  if (ins.length && claimed) {
     return json({
       status: "approved",
       device_id: id,
@@ -1237,9 +1243,11 @@ async function pairPoll(req: Request, env: Env): Promise<Response> {
       address: setting(env.FROM_ADDRESS),
     });
   }
-  const row = await env.DB.prepare(`SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`)
-    .bind(hash, nowIso)
-    .first<{ expires_at: string }>();
+  const row = await db(env).first<{ expires_at: string }>(
+    `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
+    hash,
+    nowIso,
+  );
   if (!row) {
     return json({ status: "expired", error: "this login expired or was already used; run cfmail login again", code: "PAIRING_EXPIRED" }, 410);
   }
@@ -1273,21 +1281,20 @@ async function approvePairing(env: Env, fromAddr: string, parsed: Email): Promis
   const code = (m[1] + m[2]).toUpperCase();
   const now = Date.now();
   try {
-    const r = await env.DB.prepare(
+    const r = await db(env).all(
       `UPDATE pairings SET approved_at = ?, approved_by = ?, expires_at = ?
-       WHERE code = ? AND approved_at IS NULL AND expires_at > ?`,
-    )
-      .bind(new Date(now).toISOString(), fromAddr, new Date(now + PAIR_TTL_MS).toISOString(), code, new Date(now).toISOString())
-      .run();
-    return r.meta.changes > 0;
+       WHERE code = ? AND approved_at IS NULL AND expires_at > ? RETURNING id`,
+      ...[new Date(now).toISOString(), fromAddr, new Date(now + PAIR_TTL_MS).toISOString(), code, new Date(now).toISOString()],
+    );
+    return r.length > 0;
   } catch (e) {
-    console.error("pairing approval failed (migrations applied?)", e);
+    console.error("pairing approval failed", e);
     return false;
   }
 }
 
 async function purgePairings(env: Env): Promise<void> {
-  await env.DB.prepare(`DELETE FROM pairings WHERE expires_at <= ?`).bind(new Date().toISOString()).run();
+  await db(env).run(`DELETE FROM pairings WHERE expires_at <= ?`, new Date().toISOString());
 }
 
 /** /api/devices: list, add with the admin token, revoke (any device, or "self"). */
@@ -1295,11 +1302,11 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
   const method = req.method;
   const extra = new URL(req.url).pathname.split("/").filter(Boolean).length > 3;
   if (!sub && method === "GET") {
-    const rows = await env.DB.prepare(
+    const rows = await db(env).all<Row>(
       `SELECT id, name, created_at, last_used_at, approved_by FROM devices ORDER BY created_at ASC, id ASC`,
-    ).all<Row>();
+    );
     return json({
-      devices: rows.results.map((r) => ({ ...r, current: who.kind === "device" && r.id === who.id })),
+      devices: rows.map((r) => ({ ...r, current: who.kind === "device" && r.id === who.id })),
     });
   }
   if (!sub && method === "POST") {
@@ -1316,8 +1323,8 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
       if (who.kind !== "device") throw new HttpError(400, "the admin token is not a device; remove it from the config instead");
       id = who.id;
     }
-    const r = await env.DB.prepare(`DELETE FROM devices WHERE id = ?`).bind(id).run();
-    if (!r.meta.changes) throw new HttpError(404, `no device ${id}`);
+    const r = await db(env).all(`DELETE FROM devices WHERE id = ? RETURNING id`, id);
+    if (!r.length) throw new HttpError(404, `no device ${id}`);
     return json({ revoked: id, ...(who.kind === "device" && id === who.id ? { self: true } : {}) });
   }
   throw new HttpError(404, `no route ${method} ${new URL(req.url).pathname}`);

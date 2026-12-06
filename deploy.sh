@@ -75,11 +75,7 @@ trap 'rm -rf "$tmp"' EXIT
 vars=()
 while IFS= read -r v; do vars+=(--var "$v"); done < "$tmp/vars"
 
-# D1 + R2 (wrangler resolves the D1 binding by database_name, so no ID is stored in wrangler.jsonc)
-if ! $W d1 info agent-mail --json >/dev/null 2>&1; then
-  $W d1 create agent-mail </dev/null
-fi
-$W d1 migrations apply agent-mail --remote </dev/null
+# R2 (the mailbox database is a Durable Object, created by the deploy itself)
 if ! $W r2 bucket info agent-mail >/dev/null 2>&1; then
   $W r2 bucket create agent-mail </dev/null
 fi
@@ -97,9 +93,24 @@ echo
 echo "Deployed: $url"
 generated=""
 [ -f "$tmp/generated" ] && generated=1
-if CFG="$cfg" URL="$url" node -e '
+# Logged in = a token for this URL that the Worker still accepts. A device token can stop working (revoked,
+# or the mailbox was reset), so ask; a new Worker can take a few seconds to answer. Unreachable counts as yes.
+saved=0
+CFG="$cfg" URL="$url" node -e '
   const c = JSON.parse(require("fs").readFileSync(process.env.CFG, "utf8"));
-  process.exit(c.token && (c.url || "").replace(/\/+$/, "") === process.env.URL ? 0 : 1);' 2>/dev/null; then
+  if (!c.token || (c.url || "").replace(/\/+$/, "") !== process.env.URL) process.exit(1);
+  (async () => {
+    for (let i = 0; i < 5; i++) {
+      try {
+        const r = await fetch(process.env.URL + "/api/status", { headers: { authorization: `Bearer ${c.token}` } });
+        if (r.status === 401) process.exit(2);
+        if (r.ok) process.exit(0);
+      } catch {}
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  })();' 2>/dev/null || saved=$?
+[ "$saved" = 2 ] && echo "The token in $cfg is no longer accepted; logging in again."
+if [ "$saved" = 0 ]; then
   echo "This machine is already logged in ($cfg)."
   grep -q '"token": *"cfm_' "$cfg" || echo "It uses the admin token; 'cfmail login' gives it its own revocable token."
 elif grep -q '"API_TOKEN"' "$tmp/secrets.json"; then

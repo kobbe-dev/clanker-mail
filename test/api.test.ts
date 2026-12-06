@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { api, apiJson, clearDb, deliver, eml, insertRow, latest, makeEnv } from "./helpers";
+import { api, apiJson, clearDb, db, deliver, eml, insertRow, latest, makeEnv } from "./helpers";
 
 describe("auth + status", () => {
   const { env } = makeEnv();
@@ -147,7 +147,7 @@ describe("trash + bulk", () => {
     }
     const r = await apiJson(env, "POST", "/api/messages/bulk", { ids: [...ids, "nosuch"], set: { is_read: true, archived: true } });
     expect(r).toMatchObject({ updated: 120, missing: ["nosuch"] });
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages WHERE is_read = 1 AND archived = 1").first<any>();
+    const n = await db(env).first<any>("SELECT COUNT(*) AS n FROM messages WHERE is_read = 1 AND archived = 1");
     expect(n.n).toBe(120);
     const d = await apiJson(env, "POST", "/api/messages/bulk", { ids: ids.slice(0, 3), set: { deleted: true } });
     expect(d.updated).toBe(3);
