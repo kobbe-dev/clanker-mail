@@ -67,13 +67,16 @@ export function setupPage(origin: string, checks: { label: string; ok: boolean; 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>clanker-mail</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root { --bg:#fbfaf8; --fg:#1d1b18; --muted:#6b665e; --line:#e4e0d9; --code:#f1eee9; --ok:#2f7d4f; --todo:#b25e09; }
 @media (prefers-color-scheme: dark) { :root { --bg:#161513; --fg:#ece9e4; --muted:#9a948a; --line:#2c2a26; --code:#211f1c; --ok:#6cc58f; --todo:#f0a54a; } }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 ui-sans-serif, system-ui, sans-serif; }
 main { max-width:640px; margin:0 auto; padding:48px 16px; }
-h1 { font-size:22px; margin:0 0 4px; }
+.brand { display:flex; align-items:center; gap:10px; margin:0 0 4px; }
+.logo { width:28px; height:28px; flex:none; color:var(--fg); }
+h1 { font-size:22px; margin:0; }
 .sub { color:var(--muted); margin:0 0 32px; }
 h2 { font-size:15px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:32px 0 12px; }
 ul { list-style:none; padding:0; margin:0; border-top:1px solid var(--line); }
@@ -90,7 +93,7 @@ a.go { font-size:14px; font-weight:600; margin-left:6px; white-space:nowrap; }
 </head>
 <body>
 <main>
-<h1>clanker-mail is running</h1>
+<div class="brand"><svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="4" r="1.75" fill="currentColor"/><path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/><path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.5" cy="13" r="1.15" fill="currentColor"/><circle cx="19.5" cy="13" r="1.15" fill="currentColor"/></svg><h1>clanker-mail is running</h1></div>
 <p class="sub">${ready ? "Configured. Install the CLI on any machine:" : "A few settings are still missing."}</p>
 <h2>Install the CLI and Claude Code skill</h2>
 <pre><code>curl -fsSL ${esc(origin)}/install | sh</code></pre>

@@ -1,4 +1,11 @@
-# clanker-mail
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg">
+    <img alt="" src="docs/logo-light.svg" width="32" height="32" align="absmiddle">
+  </picture>
+  clanker-mail
+</h1>
 
 Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, a Claude Code skill, or a local web UI.
 
