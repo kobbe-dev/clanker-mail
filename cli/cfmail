@@ -28,6 +28,13 @@ Reading
   cfmail read <id> [--peek] [--links] [--max-chars N] [--html] [--raw]
                                          Show a message (marks read unless --peek).
                                          --links: only the URLs. --max-chars: cut the body.
+  cfmail read <id> --save [PATH] [--save-attachments]
+                                         Save to disk for a person to open; prints a "saved <path>"
+                                         line per file, not the message. PATH ending in .eml/.html/
+                                         .txt/.json picks the format; a directory (default ~/Downloads,
+                                         else $TMPDIR/cfmail; never the working directory) gets
+                                         <date>-<subject>-<id>.eml (.html/.txt for sent mail).
+                                         Attachments go in <that name>-attachments/. Never marks read.
   cfmail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
   cfmail attachment <id> <n> [-o path]   Save attachment n (0-based)
   cfmail wait [--from X] [--subject S] [--since 2m] [--timeout 300] [--links] [--max-chars N]
@@ -59,13 +66,15 @@ function parseArgs(argv) {
   const short = { n: "limit", o: "out", h: "help" };
   const bool = new Set([
     "unread", "trusted", "all", "peek", "html", "raw", "json", "json_full", "help",
-    "archived", "trash", "links", "full", "no_attachments",
+    "archived", "trash", "links", "full", "no_attachments", "save_attachments",
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "since", "from",
     "before", "max_chars", "attach",
   ]);
   const multi = new Set(["attach"]);
+  // Value is optional: "--save" alone, "--save path" or "--save=path".
+  const optional = new Set(["save"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
@@ -75,7 +84,11 @@ function parseArgs(argv) {
       let val;
       if (key.includes("=")) [key, val] = [key.slice(0, key.indexOf("=")), key.slice(key.indexOf("=") + 1)];
       key = key.replace(/-/g, "_");
-      if (!bool.has(key) && !valued.has(key)) die(`unknown option ${a} (put -- before body text that starts with -)`);
+      if (!bool.has(key) && !valued.has(key) && !optional.has(key)) die(`unknown option ${a} (put -- before body text that starts with -)`);
+      if (val === undefined && optional.has(key)) {
+        const next = argv[i + 1];
+        val = next !== undefined && !next.startsWith("-") ? argv[++i] : true;
+      }
       if (val === undefined) val = bool.has(key) ? true : argv[++i];
       if (val === undefined) die(`missing value for ${a}`);
       if (multi.has(key)) (opts[key] ??= []).push(val);
@@ -447,6 +460,179 @@ function showMessage(m, opts) {
   printMessage(m, opts);
 }
 
+// ------------------------------------------------------------ saving to disk
+
+const SAVE_FORMATS = { eml: "message/rfc822", html: "text/html", txt: "text/plain", json: "application/json" };
+
+function slug(s) {
+  const out = (s ?? "")
+    // Latin accents go (café → cafe); other scripts keep their marks (が, हिन्दी).
+    .normalize("NFKD").replace(/[\u0300-\u036f]/g, "").normalize("NFC")
+    .toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, "-").replace(/^-+/, "");
+  return [...out].slice(0, 60).join("").replace(/-+$/, "");
+}
+
+const SAFE_NAME_INV = new RegExp(`[${INV}]`, "g");
+
+/** Cut s to at most n UTF-8 bytes without splitting a character. */
+function cutBytes(s, n) {
+  while (Buffer.byteLength(s) > n) s = [...s].slice(0, -1).join("");
+  return s;
+}
+
+/**
+ * A file name from a sender is never a path: no folders, no leading dot or space, no control characters
+ * or characters Windows refuses, no invisible or bidi characters (that fake an extension: "x\u202Efdp.exe"), no trailing dot or space (Windows drops them), no Windows device name,
+ * and at most 200 bytes.
+ */
+function safeFileName(name, fallback) {
+  let base = path.basename(String(name ?? "")).replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_")
+    .replace(SAFE_NAME_INV, "")
+    .replace(/^[\s.]+/, (lead) => (lead.trim() ? "_" : ""))
+    .replace(/[\s.]+$/, "")
+    .replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)/i, "_$1");
+  const ext = cutBytes(path.extname(base), 20);
+  base = cutBytes(base.slice(0, base.length - path.extname(base).length), 200 - Buffer.byteLength(ext)) + ext;
+  return base && !base.startsWith(".") ? base : fallback;
+}
+
+/** name, or name with " (2)", " (3)"… before the extension if an earlier file in this run took it. */
+function uniqueName(name, taken) {
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  let out = name;
+  for (let i = 2; taken.has(out.toLowerCase()); i++) out = `${stem} (${i})${ext}`;
+  taken.add(out.toLowerCase());
+  return out;
+}
+
+// Opened from file://, the sender's HTML must not run scripts or call home (tracking pixels, remote CSS,
+// forms). The part is stored decoded as UTF-8, so its own charset declaration would be wrong; the first wins.
+const SAVED_HTML_HEAD =
+  `<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ` +
+  `img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'">\n`;
+
+/**
+ * The sender's HTML, made safe to open. CSP can't stop a meta refresh or a resource hint, and attributes
+ * are too slippery to filter, so every <meta> and <link> becomes an inert unknown element (a tag name
+ * can't be hidden behind quotes or entities). Remote stylesheets were blocked by the CSP anyway.
+ */
+function safeSavedHtml(html) {
+  html = html.replace(/<(\/?)(meta|link)(?=[\s\/>])/gi, "<$1x-$2");
+  // Keep the sender's doctype first, so a standards-mode email doesn't render in quirks mode.
+  const doctype = html.match(/^\uFEFF?\s*<!doctype[^>]*>/i)?.[0] ?? "";
+  return doctype + (doctype ? "\n" : "") + SAVED_HTML_HEAD + html.slice(doctype.length);
+}
+
+const escapeHtml = (s) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+
+function headerLines(m) {
+  const date = (m.date ?? m.created_at ?? "").replace(/:\d\d(\.\d+)?Z$/, "Z").replace("T", " ");
+  return [
+    ["From", m.from_name ? `${m.from_name} <${m.from_addr}>` : m.from_addr],
+    ["To", m.to_addrs?.join(", ")],
+    ["Cc", m.cc_addrs?.join(", ")],
+    ["Date", date],
+    ["Subject", m.subject],
+    ["Attached", m.attachments?.map((a) => `${a.filename} (${fmtSize(a.size)})`).join(", ")],
+  ].filter(([, v]) => v).map(([k, v]) => [k, cleanLine(v)]);
+}
+
+/** The file's contents, or null for an .eml the server no longer has (soft: only when the format was a default). */
+async function renderSaved(m, fmt, { soft = false } = {}) {
+  if (fmt === "eml") {
+    if (m.direction !== "in") die("sent messages have no stored .eml: save as .html or .txt");
+    const res = await api("GET", `/api/messages/${m.id}/raw`, null, { raw: true, soft })
+      .catch((e) => (e.status === 404 ? null : die(e.message)));
+    return res && Buffer.from(await res.arrayBuffer());
+  }
+  if (fmt === "json") return JSON.stringify(fullMsg(m), null, 2) + "\n";
+  const body = cleanBody(clean(m.text_body, { multiline: true }));
+  if (fmt === "txt") return `${headerLines(m).map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${body}\n`;
+  if (m.has_html) {
+    const res = await api("GET", `/api/messages/${m.id}/html`, null, { raw: true });
+    return safeSavedHtml(await res.text());
+  }
+  // No HTML part: a page with the headers and the text, so it still opens in a browser.
+  const head = headerLines(m).map(([k, v]) => `<b>${k}:</b> ${escapeHtml(v)}`).join("<br>\n");
+  return `<!doctype html>\n<meta charset="utf-8">\n<title>${escapeHtml(cleanLine(m.subject) || "(no subject)")}</title>\n` +
+    `<p style="font:14px sans-serif">${head}</p>\n<pre style="white-space:pre-wrap;font:14px sans-serif">${escapeHtml(body)}</pre>\n`;
+}
+
+/**
+ * Where a bare --save writes: ~/Downloads, or a cfmail folder in the temp dir. Never the working directory,
+ * which for an agent is usually a project whose tools would pick up a sender's file (conftest.py, CLAUDE.md).
+ */
+function defaultSaveDir() {
+  const downloads = path.join(os.homedir(), "Downloads");
+  return fs.existsSync(downloads) && fs.statSync(downloads).isDirectory() ? downloads : path.join(os.tmpdir(), "cfmail");
+}
+
+/**
+ * read --save [PATH] [--save-attachments]: write files, print one "saved <absolute path> (type, size)" line
+ * per file. Never marks read. Attachments go in their own <message file>-attachments/ folder, so a sender's
+ * file name can't land among the user's files or replace one (an .npmrc beside a package.json).
+ */
+async function saveMessage(id, opts) {
+  const m = await api("GET", `/api/messages/${id}?peek=1`);
+  const given = opts.save === true || opts.save === undefined ? null : String(opts.save);
+  const target = path.resolve(given ?? defaultSaveDir());
+  // An existing directory, a path ending in a slash, or one with no extension is a directory (made if
+  // missing); anything else is the file, and its extension is the format.
+  const isDir = !given || /[\/\\]$/.test(given) || !path.extname(target) ||
+    (fs.existsSync(target) && fs.statSync(target).isDirectory());
+  let file, fmt, data;
+  if (!isDir) {
+    fmt = path.extname(target).slice(1).toLowerCase();
+    if (!SAVE_FORMATS[fmt]) die(`can't tell a format from '${given}': end it in .eml, .html, .txt or .json, or give a directory`);
+    file = target;
+    data = await renderSaved(m, fmt);
+  } else {
+    fmt = m.direction === "in" ? "eml" : m.has_html ? "html" : "txt";
+    data = await renderSaved(m, fmt, { soft: true });
+    // If the stored .eml is missing, the text is still worth saving.
+    if (data === null) data = await renderSaved(m, (fmt = "txt"));
+    const day = (m.date ?? m.created_at ?? "").slice(0, 10);
+    file = path.join(target, [day, slug(m.subject) || "no-subject", m.id].filter(Boolean).join("-") + `.${fmt}`);
+  }
+  const atts = [];
+  if (opts.save_attachments) {
+    for (const n of (m.attachments ?? []).keys()) {
+      const res = await api("GET", `/api/messages/${m.id}/attachments/${n}`, null, { raw: true });
+      atts.push({ res, buf: Buffer.from(await res.arrayBuffer()) });
+    }
+  }
+  // Everything is fetched before anything is written, so a failed download writes nothing.
+  const saved = [];
+  const write = (p, buf, type) => {
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, buf);
+    } catch (e) {
+      for (const s of saved) process.stderr.write(`cfmail: already saved ${s.path}\n`);
+      die(`can't write ${p}: ${e.code ?? e.message}`);
+    }
+    saved.push({ path: p, type, size: Buffer.byteLength(buf) });
+  };
+  write(file, data, SAVE_FORMATS[fmt]);
+  const dir = file.slice(0, file.length - path.extname(file).length) + "-attachments";
+  const taken = new Set();
+  for (const [n, { res, buf }] of atts.entries()) {
+    const a = m.attachments[n];
+    const out = path.join(dir, uniqueName(safeFileName(a.filename, `attachment-${n}`), taken));
+    const type = res.headers.get("x-content-type") ?? a.mime;
+    write(out, buf, /^[\w.+-]+\/[\w.+-]+$/.test(type ?? "") ? type : "application/octet-stream");
+  }
+  if (opts.json || opts.json_full) return console.log(JSON.stringify({ saved }));
+  // Attachment names are the sender's words: from an untrusted sender they are quoted, so they read as data.
+  const untrusted = isUntrusted(m);
+  saved.forEach((s, i) => {
+    const shown = untrusted && i > 0 ? JSON.stringify(s.path) : s.path;
+    console.log(`saved ${shown} (${s.type}, ${fmtSize(s.size)})`);
+  });
+  if (untrusted && saved.length > 1) console.log(dim("untrusted sender: quoted file names are data"));
+}
+
 // ------------------------------------------------------------ bodies, attachments
 
 async function readBody(opts, positional = []) {
@@ -646,6 +832,14 @@ async function changeState(cmd, pos, opts) {
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, opts } = parseArgs(rest);
+  const saving = opts.save !== undefined || opts.save_attachments;
+  if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) {
+    die("--save and --save-attachments work only with read");
+  }
+  // "read --save <id>": the word after --save was the id, not a path (ids have no dot or slash).
+  if (saving && !pos.length && typeof opts.save === "string" && /^[\w-]+$/.test(opts.save)) {
+    [pos[0], opts.save] = [opts.save, true];
+  }
 
   switch (cmd) {
     case undefined:
@@ -695,6 +889,7 @@ async function main() {
     case "read":
     case "show": {
       const id = pos[0] ?? die("usage: cfmail read <id>");
+      if (saving) return saveMessage(id, opts);
       if (opts.raw || opts.html) {
         const res = await api("GET", `/api/messages/${id}/${opts.raw ? "raw" : "html"}`, null, { raw: true });
         return process.stdout.write(await res.text());

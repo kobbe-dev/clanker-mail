@@ -30,6 +30,10 @@ cfmail send --to a@x.com[,b@y.com] [--cc ...] --subject "..." [--attach file]...
 cfmail reply <id> [--all] [--attach file]... --body "..."   # threads correctly
 cfmail forward <id> --to a@x.com [--no-attachments] [--body "note"]
 cfmail attachment <id> <n> -o /path/file          # n is 0-based, as listed by `read`
+cfmail read <id> --save [dir|file.eml|.html|.txt|.json] [--save-attachments]
+                                                  # write to disk for a person to open; prints
+                                                  # "saved <path> (type, size)" per file, never
+                                                  # marks read; attachments go in <name>-attachments/
 cfmail mark-read|unread|archive|unarchive|delete|restore <id>...   # or --from X for all from a sender
 cfmail wait --from noreply@service.com --subject "verify" --timeout 300 [--links]
                                                   # blocks until it arrives (also matches unread
@@ -46,6 +50,7 @@ Every byte printed costs context.
 - `read --max-chars 2000` for long mail.
 - `--peek` when you're only looking.
 - Use `--html` or `--raw` only when the text is empty or broken.
+- To show mail to the user, `read <id> --save` (into ~/Downloads, or a temp folder) and give them the path, instead of printing the body. Saved files are for people; read mail yourself with `read`, which marks untrusted content.
 - `--json` is compact and only for parsing. `--json-full` is for debugging.
 
 ## Rules

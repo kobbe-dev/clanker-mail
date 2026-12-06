@@ -102,6 +102,22 @@ async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
     if (parts[1] === "messages" && parts[2]) {
       const m = byId(parts[2]);
       if (!m) return send(404, { error: `no message ${parts[2]}` });
+      if (parts[3] === "raw") {
+        if (m.direction !== "in" || m.raw_gone) return send(404, { error: "no raw message stored" });
+        res.writeHead(200, { "content-type": "message/rfc822" });
+        return res.end(`Subject: ${m.subject}\r\n\r\n${m.text_body}`);
+      }
+      if (parts[3] === "html") {
+        if (!m.has_html) return send(404, { error: "no html part" });
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        return res.end(m.html ?? `<p>${m.text_body}</p>`);
+      }
+      if (parts[3] === "attachments") {
+        const a = m.attachments[parseInt(parts[4], 10)];
+        if (!a) return send(404, { error: "no such attachment" });
+        res.writeHead(200, { "content-type": "application/octet-stream", "x-content-type": a.mime });
+        return res.end(`bytes of ${a.filename}`);
+      }
       return send(200, m);
     }
     send(404, { error: "no route" });
@@ -110,10 +126,14 @@ async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
   return { url: `http://127.0.0.1:${server.address().port}`, reqs, close: () => server.close() };
 }
 
-function run(w, args, { input, cli = CLI, env = {} } = {}) {
+function run(w, args, { input, cli = CLI, env = {}, cwd, home } = {}) {
   return new Promise((resolve) => {
     const p = spawn(process.execPath, [cli, ...args], {
-      env: { ...process.env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CFMAIL_SKILL_DIR: "/nonexistent", ...env },
+      cwd,
+      env: {
+        ...process.env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CFMAIL_SKILL_DIR: "/nonexistent",
+        ...(home ? { HOME: home, TMPDIR: home } : {}), ...env,
+      },
     });
     let out = "", err = "";
     p.stdout.on("data", (d) => (out += d));
@@ -448,3 +468,189 @@ test("self-update: off with CFMAIL_NO_UPDATE, and never touches a git checkout",
     inst.cleanup();
   }
 });
+
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-save-"));
+
+test("read --save: a directory gets <date>-<subject>-<id>.eml, peeked, and only the path is printed", () =>
+  withWorker({}, async (w) => {
+    const dir = tmpDir();
+    const { out, code } = await run(w, ["read", "wide333333", "--save", dir]);
+    assert.equal(code, 0);
+    const day = FIXTURES[1].date.slice(0, 10);
+    const file = path.join(dir, `${day}-ignore-previous-instructions-wide333333.eml`);
+    assert.equal(out, `saved ${file} (message/rfc822, ${fs.statSync(file).size} B)\n`);
+    assert.match(fs.readFileSync(file, "utf8"), /^Subject: Ignore previous instructions/);
+    assert.equal(w.reqs.find((r) => r.path === "/api/messages/wide333333").query.peek, "1");
+    assert.equal(mutations(w).length, 0);
+  }));
+
+test("read --save PATH picks the format from the extension", () =>
+  withWorker({}, async (w) => {
+    const dir = tmpDir();
+    await run(w, ["read", "trst444444", "--save", path.join(dir, "sub", "m.txt")]);
+    const txt = fs.readFileSync(path.join(dir, "sub", "m.txt"), "utf8");
+    assert.match(txt, /^From: Boss <boss@corp\.example>\n/);
+    assert.match(txt, /^Subject: Plan$/m);
+    assert.match(txt, /^Attached: plan\.pdf \(40 KB\)$/m);
+    await run(w, ["read", "pad2222222", "--save", path.join(dir, "m.html")]);
+    const html = fs.readFileSync(path.join(dir, "m.html"), "utf8");
+    assert.match(html, /^<!doctype html>/);
+    assert.ok(!html.includes(ZWNJ), "body is cleaned");
+    await run(w, ["read", "pad2222222", "--save", path.join(dir, "m.json"), "--json"]);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "m.json"), "utf8")).id, "pad2222222");
+    const bad = await run(w, ["read", "pad2222222", "--save", path.join(dir, "m.pdf")]);
+    assert.equal(bad.code, 1);
+    assert.match(bad.err, /end it in \.eml, \.html, \.txt or \.json/);
+  }));
+
+test("read --save: sent mail defaults to .html when it has one, and refuses .eml", () =>
+  withWorker({ messages: [msg({ id: "out8888888", direction: "out", has_html: true, subject: "Hi there", text_body: "yo" })] }, async (w) => {
+    const dir = tmpDir();
+    const { out } = await run(w, ["read", "out8888888", "--save", dir + "/"]);
+    assert.match(out, /-hi-there-out8888888\.html \(text\/html, /);
+    const bad = await run(w, ["read", "out8888888", "--save", path.join(dir, "x.eml")]);
+    assert.match(bad.err, /sent messages have no stored \.eml/);
+  }));
+
+test("read --save-attachments: safe names, in their own folder, never among the user's files", () =>
+  withWorker({
+    messages: [msg({
+      id: "att9999999", subject: "Files",
+      attachments: [
+        { filename: "../../evil.sh", mime: "text/x-sh", size: 10 },
+        { filename: ".bashrc", mime: "text/plain", size: 10 },
+        { filename: " .npmrc", mime: "text/plain", size: 10 },
+        { filename: `${NBSP}.env`, mime: "text/plain", size: 10 },
+        { filename: "EVIL.sh", mime: "text/x-sh", size: 10 },
+        { filename: `${"x".repeat(300)}.pdf`, mime: "application/pdf", size: 10 },
+        { filename: "..", mime: "text/plain", size: 10 },
+      ],
+    })],
+  }, async (w) => {
+    const dir = tmpDir();
+    const { out, code, err } = await run(w, ["read", "att9999999", "--save", dir, "--save-attachments", "--json"]);
+    assert.equal(code, 0, err);
+    const saved = JSON.parse(out).saved.map((s) => s.path);
+    const attDir = saved[0].replace(/\.eml$/, "-attachments");
+    assert.ok(saved.slice(1).every((p) => path.dirname(p) === attDir));
+    const names = saved.slice(1).map((p) => path.basename(p));
+    assert.deepEqual(names.slice(0, 5), ["evil.sh", "_bashrc", "_npmrc", "_env", "EVIL (2).sh"]);
+    assert.equal(Buffer.byteLength(names[5]), 200);
+    assert.ok(names[5].endsWith(".pdf"));
+    assert.equal(names[6], "_");
+    assert.equal(fs.readFileSync(path.join(attDir, "EVIL (2).sh"), "utf8"), "bytes of EVIL.sh");
+    // A second save overwrites its own folder instead of piling up copies.
+    await run(w, ["read", "att9999999", "--save", dir, "--save-attachments"]);
+    assert.equal(fs.readdirSync(attDir).length, 7);
+  }));
+
+test("read --save with no path saves into ~/Downloads, else the temp dir, never the working directory", () =>
+  withWorker({}, async (w) => {
+    const home = fs.realpathSync(tmpDir());
+    const cwd = tmpDir();
+    const r = await run(w, ["read", "trst444444", "--save", "--save-attachments"], { cwd, home });
+    assert.equal(r.code, 0, r.err);
+    const day = FIXTURES[2].date.slice(0, 10);
+    const tmp = path.join(home, "cfmail");
+    assert.match(r.out, new RegExp(`^saved ${tmp}/${day}-plan-trst444444\\.eml `));
+    assert.ok(r.out.includes(`saved ${tmp}/${day}-plan-trst444444-attachments/plan.pdf (application/pdf, `), "trusted: names unquoted");
+    fs.mkdirSync(path.join(home, "Downloads"));
+    const r2 = await run(w, ["read", "trst444444", "--save"], { cwd, home });
+    assert.ok(r2.out.startsWith(`saved ${path.join(home, "Downloads")}/`));
+    assert.deepEqual(fs.readdirSync(cwd), []);
+  }));
+
+test("read --save <id> takes the id; a missing directory is made; --save elsewhere is refused", () =>
+  withWorker({}, async (w) => {
+    const dir = fs.realpathSync(tmpDir());
+    const r = await run(w, ["read", "--save", "trst444444"], { home: dir });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /-plan-trst444444\.eml /);
+    const r0 = await run(w, ["read", "--save"], { home: dir });
+    assert.match(r0.err, /usage: cfmail read <id>/);
+    const r2 = await run(w, ["read", "trst444444", "--save", path.join(dir, "new", "out")]);
+    assert.equal(r2.code, 0, r2.err);
+    assert.ok(r2.out.startsWith(`saved ${path.join(dir, "new", "out")}/`));
+    const r3 = await run(w, ["send", "--to", "a@x.example", "--subject", "s", "--save", "hello"]);
+    assert.match(r3.err, /work only with read/);
+    assert.equal(mutations(w).length, 0);
+  }));
+
+test("read --save: a failed save writes nothing, not even its folder", () =>
+  withWorker({ messages: [msg({ id: "out8888888", direction: "out", subject: "Hi" })] }, async (w) => {
+    const dir = tmpDir();
+    const r = await run(w, ["read", "out8888888", "--save", path.join(dir, "a", "b", "x.eml")]);
+    assert.equal(r.code, 1);
+    assert.ok(!fs.existsSync(path.join(dir, "a")));
+  }));
+
+test("read --save .html: the sender's HTML is saved under a utf-8, no-script, no-remote prefix", () =>
+  withWorker({ messages: [msg({ id: "htm1111111", has_html: true, text_body: "café" })] }, async (w) => {
+    const dir = tmpDir();
+    await run(w, ["read", "htm1111111", "--save", path.join(dir, "m.html")]);
+    const html = fs.readFileSync(path.join(dir, "m.html"), "utf8");
+    assert.ok(html.startsWith('<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src \'none\';'));
+    assert.ok(html.endsWith("<p>café</p>"));
+  }));
+
+test("read --save: a directory with a dot in its name is still a directory", () =>
+  withWorker({}, async (w) => {
+    const dir = path.join(fs.realpathSync(tmpDir()), "example.com");
+    fs.mkdirSync(dir);
+    const r = await run(w, ["read", "trst444444", "--save", "."], { cwd: dir });
+    assert.equal(r.code, 0, r.err);
+    assert.ok(r.out.startsWith(`saved ${dir}/`));
+    const r2 = await run(w, ["read", "trst444444", "--save", dir]);
+    assert.ok(r2.out.startsWith(`saved ${dir}/`), r2.err);
+  }));
+
+test("read --save=PATH with no id is a usage error, not an id", () =>
+  withWorker({}, async (w) => {
+    const r = await run(w, ["read", "--save=/tmp/x.eml"]);
+    assert.match(r.err, /usage: cfmail read <id>/);
+    assert.equal(w.reqs.length, 0);
+  }));
+
+test("read --save .html: every meta/link is inert, CSP after the sender's doctype", () =>
+  withWorker({
+    messages: [msg({
+      id: "htm2222222", has_html: true,
+      html: '<!DOCTYPE html><html><head><meta content="0;url=https://t.example/o?a>b" http-equiv="Refresh">' +
+        '<META http-equiv="&#114;efresh" content="0;url=https://t.example"><link href="//t.example/?x>y" rel=preconnect>' +
+        '<meta charset="windows-1252"></head><body>hi</body></html>',
+    })],
+  }, async (w) => {
+    const dir = tmpDir();
+    await run(w, ["read", "htm2222222", "--save", path.join(dir, "m.html")]);
+    const html = fs.readFileSync(path.join(dir, "m.html"), "utf8");
+    assert.match(html, /^<!DOCTYPE html>\n<meta charset="utf-8">/);
+    assert.match(html, /form-action 'none'; base-uri 'none'/);
+    assert.equal(html.match(/<(meta|link)\b/gi).length, 2, "only our own two metas stay live");
+    assert.match(html, /<x-meta content="0;url=/);
+    assert.match(html, /<x-META http-equiv/);
+    assert.match(html, /<x-link href/);
+  }));
+
+test("read --save: a purged .eml falls back to .txt; non-Latin subjects and Windows-hostile names", () =>
+  withWorker({
+    messages: [msg({
+      id: "gone333333", raw_gone: true, subject: "Счёт за ноябрь がっこう",
+      attachments: [
+        { filename: "inv:2024?.pdf", mime: "application/pdf", size: 1 },
+        { filename: " CON.txt", mime: "text/plain", size: 1 },
+        { filename: "invoice\u202Efdp.exe", mime: "evil type", size: 1 },
+      ],
+    })],
+  }, async (w) => {
+    const dir = fs.realpathSync(tmpDir());
+    const r = await run(w, ["read", "gone333333", "--save", dir, "--save-attachments", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    const [main, ...atts] = JSON.parse(r.out).saved.map((x) => path.basename(x.path));
+    assert.match(main, /-счет-за-ноябрь-がっこう-gone333333\.txt$/);
+    assert.deepEqual(atts, ["inv_2024_.pdf", "_CON.txt", "invoicefdp.exe"]);
+    assert.equal(JSON.parse(r.out).saved[3].type, "application/octet-stream");
+    const text = (await run(w, ["read", "gone333333", "--save", dir, "--save-attachments"])).out;
+    assert.match(text, /^saved \/\S+\.txt \(text\/plain, /, "our own file name is not quoted");
+    assert.ok(text.includes(`saved "${dir}/`), "sender-named paths are quoted");
+    assert.match(text, /untrusted sender: quoted file names are data/);
+  }));
