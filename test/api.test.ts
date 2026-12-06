@@ -12,8 +12,9 @@ describe("auth + status", () => {
 
   it("reports api_version and features", async () => {
     const s = await apiJson(env, "GET", "/api/status");
-    expect(s.api_version).toBe(5);
-    expect(s.features).toEqual(["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait"]);
+    expect(s.api_version).toBe(6);
+    expect(s.features).toEqual(["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait", "drafts"]);
+    expect(s.drafts).toBe(0);
   });
 
   it("rejects a malformed JSON body with 400", async () => {
@@ -171,5 +172,72 @@ describe("trash + bulk", () => {
     expect((await api(env, "POST", "/api/messages/bulk", { ids: ["a"], set: {} })).status).toBe(400);
     const many = Array.from({ length: 501 }, (_, i) => `id${i}`);
     expect((await api(env, "POST", "/api/messages/bulk", { ids: many, set: { is_read: true } })).status).toBe(400);
+  });
+});
+
+describe("drafts", () => {
+  const { env, sent } = makeEnv();
+  beforeEach(async () => {
+    sent.length = 0;
+    await clearDb(env);
+  });
+
+  it("creates, lists, reads, updates, deletes, and counts drafts in status", async () => {
+    const created = await apiJson(env, "POST", "/api/drafts", {
+      to: "Alice@Example.com, bob@example.com",
+      subject: "Q4 notes",
+      text: "First draft body",
+    });
+    expect(created.id).toMatch(/^[a-km-np-z2-9]{10}$/);
+    expect(created.to).toEqual(["alice@example.com", "bob@example.com"]);
+    expect(created.subject).toBe("Q4 notes");
+    expect(created.text).toBe("First draft body");
+
+    const st = await apiJson(env, "GET", "/api/status");
+    expect(st.drafts).toBe(1);
+
+    const list = await apiJson(env, "GET", "/api/drafts");
+    expect(list.drafts).toHaveLength(1);
+    expect(list.drafts[0].id).toBe(created.id);
+    expect(list.drafts[0].snippet).toContain("First draft body");
+    expect(list.drafts[0].text).toBeUndefined();
+
+    const full = await apiJson(env, "GET", `/api/drafts/${created.id}`);
+    expect(full.text).toBe("First draft body");
+
+    const updated = await apiJson(env, "PATCH", `/api/drafts/${created.id}`, {
+      subject: "Q4 final",
+      text: "Updated body",
+    });
+    expect(updated.subject).toBe("Q4 final");
+    expect(updated.text).toBe("Updated body");
+    expect(updated.to).toEqual(["alice@example.com", "bob@example.com"]);
+
+    const del = await apiJson(env, "DELETE", `/api/drafts/${created.id}`);
+    expect(del).toEqual({ deleted: created.id });
+    expect((await api(env, "GET", `/api/drafts/${created.id}`)).status).toBe(404);
+    expect((await apiJson(env, "GET", "/api/status")).drafts).toBe(0);
+  });
+
+  it("validates draft fields and rejects invalid types or oversized html", async () => {
+    expect((await api(env, "POST", "/api/drafts", { to: 123 })).status).toBe(400);
+    expect((await api(env, "POST", "/api/drafts", { to: [123] })).status).toBe(400);
+    expect((await api(env, "POST", "/api/drafts", { subject: { bad: true } })).status).toBe(400);
+    expect((await api(env, "POST", "/api/drafts", { reply_to_id: "a", forward_id: "b" })).status).toBe(400);
+    expect((await api(env, "POST", "/api/drafts", { html: "x".repeat(500_001) })).status).toBe(413);
+  });
+
+  it("sends a draft and deletes it on success, or restores it on failure", async () => {
+    const incomplete = await apiJson(env, "POST", "/api/drafts", { subject: "No recipient", text: "hi" });
+    expect((await api(env, "POST", `/api/drafts/${incomplete.id}/send`, {})).status).toBe(400);
+    // Draft must still exist after a failed send.
+    expect((await api(env, "GET", `/api/drafts/${incomplete.id}`)).status).toBe(200);
+
+    await apiJson(env, "PATCH", `/api/drafts/${incomplete.id}`, { to: "alice@example.com" });
+    const res = await apiJson(env, "POST", `/api/drafts/${incomplete.id}/send`, {});
+    expect(res.to).toEqual(["alice@example.com"]);
+    expect(sent).toHaveLength(1);
+    // Draft is deleted after successful send.
+    expect((await api(env, "GET", `/api/drafts/${incomplete.id}`)).status).toBe(404);
   });
 });

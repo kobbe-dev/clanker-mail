@@ -22,11 +22,13 @@ export interface Env {
 const db = (env: Env) => Db.of(env.MAILBOX);
 
 const MAX_TEXT = 200_000;
+const MAX_DRAFT_HTML = 500_000;
+const MAX_DRAFT_SUBJECT = 1_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
   date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
-const API_VERSION = 5;
+const API_VERSION = 6;
 // "wait": GET /api/messages takes wait_ms (held open until a match lands), and /pair/poll does too.
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait"];
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait", "drafts"];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -415,9 +417,19 @@ async function getMessage(env: Env, id: string): Promise<Row> {
   return row;
 }
 
-function asList(v: string | string[] | undefined): string[] {
-  if (!v) return [];
-  return (Array.isArray(v) ? v : v.split(",")).map((s) => s.trim().toLowerCase()).filter(Boolean);
+function asList(v: unknown): string[] {
+  if (v === undefined || v === null || v === "") return [];
+  if (typeof v === "string") return v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (Array.isArray(v)) {
+    const out: string[] = [];
+    for (const item of v) {
+      if (typeof item !== "string") throw new HttpError(400, "address list entries must be strings");
+      const s = item.trim().toLowerCase();
+      if (s) out.push(s);
+    }
+    return out;
+  }
+  throw new HttpError(400, "expected a comma-separated string or array of strings");
 }
 
 const ATEXT = "[a-z0-9!#$%&'*/=?^_`{|}~+-]";
@@ -884,16 +896,21 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 
   if (path === "/api/status" && method === "GET") {
     const since = new Date(Date.now() - 86_400_000).toISOString();
-    const s = await db(env).first<Row>(
-      `SELECT
-        SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
-        SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL AND trusted = 1) AS unread_trusted,
-        SUM(direction = 'in' AND deleted_at IS NULL) AS received,
-        SUM(direction = 'out' AND deleted_at IS NULL) AS sent,
-        SUM(CASE WHEN direction = 'out' AND created_at > ? THEN recipient_count ELSE 0 END) AS recipients_24h
-       FROM messages`,
-      since,
-    );
+    const [msgRows, draftRows] = await db(env).batch([
+      [
+        `SELECT
+          SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
+          SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL AND trusted = 1) AS unread_trusted,
+          SUM(direction = 'in' AND deleted_at IS NULL) AS received,
+          SUM(direction = 'out' AND deleted_at IS NULL) AS sent,
+          SUM(CASE WHEN direction = 'out' AND created_at > ? THEN recipient_count ELSE 0 END) AS recipients_24h
+         FROM messages`,
+        [since],
+      ],
+      [`SELECT COUNT(*) AS n FROM drafts`, []],
+    ]);
+    const s = msgRows[0] as Row | undefined;
+    const draftRow = draftRows[0] as { n: number } | undefined;
     return json({
       address: setting(env.FROM_ADDRESS),
       api_version: API_VERSION,
@@ -903,6 +920,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       unread_trusted: s?.unread_trusted ?? 0,
       received: s?.received ?? 0,
       sent: s?.sent ?? 0,
+      drafts: draftRow?.n ?? 0,
       recipients_24h: s?.recipients_24h ?? 0,
       daily_send_limit: sendLimit(env),
       trusted_senders: parseList(env.TRUSTED_SENDERS),
@@ -913,6 +931,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
   }
 
   if (parts[1] === "devices") return handleDevices(req, env, who, parts[2], ctx);
+  if (parts[1] === "drafts") return handleDrafts(req, env, parts[2], parts[3]);
   if (parts[1] === "setup-check") {
     // Errors carry the dashboard links too, so the CLI can point at the page that fixes them.
     return handleSetupCheck(req, env, who, parts[2]).catch((e) => {
@@ -1634,6 +1653,166 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
     return json({ revoked: id, ...(who.kind === "device" && id === who.id ? { self: true } : {}) });
   }
   throw new HttpError(404, `no route ${method} ${new URL(req.url).pathname}`);
+}
+
+// ---------------------------------------------------------------- drafts
+
+function decodeDraft(r: Row, includeBody = true): Row {
+  const previewText = r.text_preview ?? r.text_body ?? "";
+  const previewHtml = r.html_preview ?? r.html_body ?? "";
+  return {
+    id: r.id,
+    to: JSON.parse(r.to_addrs || "[]"),
+    cc: JSON.parse(r.cc_addrs || "[]"),
+    from: r.from_addr || null,
+    subject: r.subject ?? "",
+    ...(includeBody ? { text: r.text_body ?? "", ...(r.html_body ? { html: r.html_body } : {}) } : {}),
+    reply_to_id: r.reply_to_id || null,
+    reply_all: Boolean(r.reply_all),
+    forward_id: r.forward_id || null,
+    snippet: snippetOf(previewText || (previewHtml ? htmlToText(previewHtml) : "")),
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+function parseDraftStr(v: unknown, field: string, maxLen?: number): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string") throw new HttpError(400, `${field} must be a string`);
+  if (maxLen !== undefined && v.length > maxLen) throw new HttpError(413, `${field} too large (max ${maxLen} chars)`);
+  return v;
+}
+
+function parseDraftOptStr(v: unknown, field: string, maxLen?: number): string | null {
+  const s = parseDraftStr(v, field, maxLen).trim();
+  return s || null;
+}
+
+async function getDraft(env: Env, id: string): Promise<Row> {
+  const row = await db(env).first<Row>(`SELECT * FROM drafts WHERE id = ?`, id);
+  if (!row) throw new HttpError(404, `no draft ${id}`);
+  return row;
+}
+
+async function handleDrafts(req: Request, env: Env, id: string | undefined, sub: string | undefined): Promise<Response> {
+  const method = req.method;
+  const url = new URL(req.url);
+  const extra = url.pathname.split("/").filter(Boolean).length > 4;
+  if (extra) throw new HttpError(404, `no route ${method} ${url.pathname}`);
+
+  if (!id && method === "GET") {
+    const rawLimit = Number(url.searchParams.get("limit"));
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : 50;
+    const rows = await db(env).all<Row>(
+      `SELECT id, to_addrs, cc_addrs, from_addr, subject,
+              SUBSTR(text_body, 1, 300) AS text_preview,
+              SUBSTR(html_body, 1, 600) AS html_preview,
+              reply_to_id, reply_all, forward_id, created_at, updated_at
+       FROM drafts ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      limit,
+    );
+    return json({ drafts: rows.map((r) => decodeDraft(r, false)) });
+  }
+
+  if (!id && method === "POST") {
+    const body = await jsonObject(req);
+    const replyToId = parseDraftOptStr(body.reply_to_id, "reply_to_id", 100);
+    const forwardId = parseDraftOptStr(body.forward_id, "forward_id", 100);
+    if (replyToId && forwardId) throw new HttpError(400, "use either reply_to_id or forward_id, not both");
+    const draftId = newId();
+    const now = new Date().toISOString();
+    const to = asList(body.to);
+    const cc = asList(body.cc);
+    if (to.length + cc.length > MAX_RECIPIENTS) {
+      throw new HttpError(400, `too many recipients (${to.length + cc.length} > ${MAX_RECIPIENTS})`);
+    }
+    const from = parseDraftOptStr(body.from, "from", 320);
+    const subject = parseDraftStr(body.subject, "subject", MAX_DRAFT_SUBJECT);
+    const text = parseDraftStr(body.text, "text").slice(0, MAX_TEXT);
+    const htmlStr = parseDraftStr(body.html, "html", MAX_DRAFT_HTML);
+    const html = htmlStr || null;
+    const replyAll = body.reply_all ? 1 : 0;
+    await db(env).run(
+      `INSERT INTO drafts (id, to_addrs, cc_addrs, from_addr, subject, text_body, html_body, reply_to_id, reply_all, forward_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      draftId, JSON.stringify(to), JSON.stringify(cc), from, subject, text, html, replyToId, replyAll, forwardId, now, now,
+    );
+    return json(decodeDraft(await getDraft(env, draftId)), 201);
+  }
+
+  if (id && !sub && method === "GET") {
+    return json(decodeDraft(await getDraft(env, id)));
+  }
+
+  if (id && !sub && method === "PATCH") {
+    const cur = await getDraft(env, id);
+    const body = await jsonObject(req);
+    const sets: string[] = [];
+    const binds: unknown[] = [];
+    const nextTo = body.to !== undefined ? asList(body.to) : (JSON.parse(cur.to_addrs || "[]") as string[]);
+    const nextCc = body.cc !== undefined ? asList(body.cc) : (JSON.parse(cur.cc_addrs || "[]") as string[]);
+    if (nextTo.length + nextCc.length > MAX_RECIPIENTS) {
+      throw new HttpError(400, `too many recipients (${nextTo.length + nextCc.length} > ${MAX_RECIPIENTS})`);
+    }
+    if (body.to !== undefined) (sets.push("to_addrs = ?"), binds.push(JSON.stringify(nextTo)));
+    if (body.cc !== undefined) (sets.push("cc_addrs = ?"), binds.push(JSON.stringify(nextCc)));
+    if (body.from !== undefined) (sets.push("from_addr = ?"), binds.push(parseDraftOptStr(body.from, "from", 320)));
+    if (body.subject !== undefined) (sets.push("subject = ?"), binds.push(parseDraftStr(body.subject, "subject", MAX_DRAFT_SUBJECT)));
+    if (body.text !== undefined) (sets.push("text_body = ?"), binds.push(parseDraftStr(body.text, "text").slice(0, MAX_TEXT)));
+    if (body.html !== undefined) (sets.push("html_body = ?"), binds.push(parseDraftStr(body.html, "html", MAX_DRAFT_HTML) || null));
+    const nextReply = body.reply_to_id !== undefined ? parseDraftOptStr(body.reply_to_id, "reply_to_id", 100) : cur.reply_to_id;
+    const nextFwd = body.forward_id !== undefined ? parseDraftOptStr(body.forward_id, "forward_id", 100) : cur.forward_id;
+    if (nextReply && nextFwd) throw new HttpError(400, "use either reply_to_id or forward_id, not both");
+    if (body.reply_to_id !== undefined) (sets.push("reply_to_id = ?"), binds.push(nextReply));
+    if (body.reply_all !== undefined) (sets.push("reply_all = ?"), binds.push(body.reply_all ? 1 : 0));
+    if (body.forward_id !== undefined) (sets.push("forward_id = ?"), binds.push(nextFwd));
+    if (!sets.length) throw new HttpError(400, "nothing to update");
+    sets.push("updated_at = ?");
+    binds.push(new Date().toISOString());
+    await db(env).run(`UPDATE drafts SET ${sets.join(", ")} WHERE id = ?`, ...binds, id);
+    return json(decodeDraft(await getDraft(env, id)));
+  }
+
+  if (id && !sub && method === "DELETE") {
+    const r = await db(env).all(`DELETE FROM drafts WHERE id = ? RETURNING id`, id);
+    if (!r.length) throw new HttpError(404, `no draft ${id}`);
+    return json({ deleted: id });
+  }
+
+  if (id && sub === "send" && method === "POST") {
+    const body = await jsonObject(req);
+    // Atomically claim the draft before sending so concurrent send requests cannot double-send.
+    const claimed = await db(env).all<Row>(`DELETE FROM drafts WHERE id = ? RETURNING *`, id);
+    const raw = claimed[0];
+    if (!raw) throw new HttpError(404, `no draft ${id}`);
+    const d = decodeDraft(raw);
+    try {
+      const sent = await sendMessage(env, {
+        to: d.to.length ? d.to : undefined,
+        cc: d.cc.length ? d.cc : undefined,
+        from: d.from || undefined,
+        subject: d.subject || undefined,
+        text: d.text || undefined,
+        html: d.html || undefined,
+        reply_to_id: d.reply_to_id || undefined,
+        reply_all: d.reply_all || undefined,
+        forward_id: d.forward_id || undefined,
+        ...(typeof body.include_attachments === "boolean" ? { include_attachments: body.include_attachments } : {}),
+      });
+      return json(sent);
+    } catch (e) {
+      // Restore the draft so the user doesn't lose work if validation or dispatch failed.
+      await db(env).run(
+        `INSERT OR IGNORE INTO drafts (id, to_addrs, cc_addrs, from_addr, subject, text_body, html_body, reply_to_id, reply_all, forward_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        raw.id, raw.to_addrs, raw.cc_addrs, raw.from_addr, raw.subject, raw.text_body, raw.html_body,
+        raw.reply_to_id, raw.reply_all, raw.forward_id, raw.created_at, raw.updated_at,
+      ).catch(() => {});
+      throw e;
+    }
+  }
+
+  throw new HttpError(404, `no route ${method} ${url.pathname}`);
 }
 
 // ---------------------------------------------------------------- public routes

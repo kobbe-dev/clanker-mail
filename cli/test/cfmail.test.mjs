@@ -53,8 +53,9 @@ const FIXTURES = [
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
 
 /** bundle: {cli, skill} served at /cli and /skill and advertised in x-cfmail-* headers (servedCli overrides the body). */
-async function fakeWorker({ features, messages = FIXTURES, bundle, failLists = 0, forwardTooLarge = false } = {}) {
+async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false } = {}) {
   const reqs = [];
+  const draftStore = drafts.map((d) => ({ ...d }));
   const server = http.createServer(async (req, res) => {
     let body = "";
     for await (const ch of req) body += ch;
@@ -112,6 +113,50 @@ async function fakeWorker({ features, messages = FIXTURES, bundle, failLists = 0
         subject: b.subject ?? "Fwd: Plan", ...(b.attachments ? { attachments: b.attachments.length } : {}),
         ...(b.from ? { from: b.from } : {}),
       });
+    }
+    if (parts[1] === "drafts") {
+      if (!parts[2] && req.method === "GET") return send(200, { drafts: draftStore });
+      if (!parts[2] && req.method === "POST") {
+        const b = body ? JSON.parse(body) : {};
+        const d = {
+          id: `drf${draftStore.length + 2}345678`,
+          to: b.to ? [].concat(b.to) : [],
+          cc: b.cc ? [].concat(b.cc) : [],
+          from: b.from ?? null,
+          subject: b.subject ?? "",
+          text: b.text ?? "",
+          reply_to_id: b.reply_to_id ?? null,
+          reply_all: !!b.reply_all,
+          forward_id: b.forward_id ?? null,
+          snippet: (b.text ?? "").slice(0, 80),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        draftStore.unshift(d);
+        return send(201, d);
+      }
+      const idx = draftStore.findIndex((x) => x.id === parts[2]);
+      if (idx === -1) return send(404, { error: `no draft ${parts[2]}` });
+      if (!parts[3] && req.method === "GET") return send(200, draftStore[idx]);
+      if (!parts[3] && req.method === "PATCH") {
+        const b = body ? JSON.parse(body) : {};
+        draftStore[idx] = {
+          ...draftStore[idx],
+          ...(b.to !== undefined ? { to: [].concat(b.to) } : {}),
+          ...(b.subject !== undefined ? { subject: b.subject } : {}),
+          ...(b.text !== undefined ? { text: b.text, snippet: b.text.slice(0, 80) } : {}),
+          updated_at: new Date().toISOString(),
+        };
+        return send(200, draftStore[idx]);
+      }
+      if (!parts[3] && req.method === "DELETE") {
+        const [rm] = draftStore.splice(idx, 1);
+        return send(200, { deleted: rm.id });
+      }
+      if (parts[3] === "send" && req.method === "POST") {
+        const [d] = draftStore.splice(idx, 1);
+        return send(200, { id: "sent888888", thread_id: "sent888888", to: d.to.length ? d.to : ["boss@corp.example"], cc: d.cc, subject: d.subject });
+      }
     }
     if (parts[1] === "threads") {
       return send(200, { thread_id: parts[2], messages: messages.filter((m) => m.thread_id === parts[2]) });
@@ -1608,4 +1653,49 @@ test("ui: validates options, refuses symlink overwrites on --eject, and returns 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("drafts: create, list, show, edit, send, and delete via CLI (and reject on older Worker)", async () => {
+  await withWorker({ features: ["drafts"] }, async (w) => {
+    const created = await run(w, ["draft", "new", "--to", "boss@corp.example", "--subject", "Q4", "Initial text"]);
+    assert.equal(created.code, 0, created.err);
+    assert.match(created.out, /Saved draft drf2345678/);
+
+    const list = await run(w, ["drafts"]);
+    assert.equal(list.code, 0, list.err);
+    assert.match(list.out, /drf2345678/);
+    assert.match(list.out, /boss@corp\.example/);
+
+    const edited = await run(w, ["draft", "edit", "drf2345678", "--subject", "Q4 final", "Updated body"]);
+    assert.equal(edited.code, 0, edited.err);
+    assert.match(edited.out, /Updated draft drf2345678/);
+
+    const shown = await run(w, ["draft", "show", "drf2345678"]);
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /Subject: Q4 final/);
+    assert.match(shown.out, /Updated body/);
+
+    const sent = await run(w, ["draft", "send", "drf2345678"]);
+    assert.equal(sent.code, 0, sent.err);
+    assert.match(sent.out, /Sent draft drf2345678 as sent888888/);
+
+    const created2 = await run(w, ["draft", "new", "--reply", "trst444444", "Draft reply"]);
+    assert.equal(created2.code, 0, created2.err);
+    const del = await run(w, ["draft", "delete", "drf2345678"]);
+    assert.equal(del.code, 0, del.err);
+    assert.match(del.out, /Deleted draft drf2345678/);
+
+    const badId = await run(w, ["draft", "delete", "../devices/self"]);
+    assert.equal(badId.code, 1);
+    assert.match(badId.err, /not a draft id/);
+    const badSub = await run(w, ["draft", "list"]);
+    assert.equal(badSub.code, 1);
+    assert.match(badSub.err, /unknown draft subcommand/);
+  });
+
+  await withWorker({ features: ["wait"] }, async (w) => {
+    const old = await run(w, ["drafts"]);
+    assert.equal(old.code, 1);
+    assert.match(old.err, /too old for drafts; redeploy/);
+  });
 });

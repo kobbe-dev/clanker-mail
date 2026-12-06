@@ -196,6 +196,23 @@ const MIGRATIONS = [
     reply_trusted   INTEGER                      -- 1 if the reply passed the same check that marks mail trusted
   );
   CREATE INDEX idx_setup_checks_created ON setup_checks (created_at);`,
+
+  // Drafts: editable unsent messages shared between agents (cfmail draft) and the web UI.
+  `CREATE TABLE drafts (
+    id              TEXT PRIMARY KEY,
+    to_addrs        TEXT NOT NULL DEFAULT '[]',
+    cc_addrs        TEXT NOT NULL DEFAULT '[]',
+    from_addr       TEXT,
+    subject         TEXT NOT NULL DEFAULT '',
+    text_body       TEXT NOT NULL DEFAULT '',
+    html_body       TEXT,
+    reply_to_id     TEXT,
+    reply_all       INTEGER NOT NULL DEFAULT 0,
+    forward_id      TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+  );
+  CREATE INDEX idx_drafts_updated ON drafts (updated_at DESC, id DESC);`,
 ];
 
 function migrate(storage: DurableObjectStorage): void {

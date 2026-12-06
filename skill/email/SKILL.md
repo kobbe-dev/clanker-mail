@@ -22,6 +22,9 @@ cfmail thread <id>
 cfmail send --to a@x.com --subject "..." [--attach f] --body "..."
 cfmail reply <id> [--all] --body "..."           # use reply for existing threads
 cfmail forward <id> --to a@x.com [--body "note"]
+cfmail drafts                                    # list saved drafts (shared with cfmail ui)
+cfmail draft new [--to a@x.com] [--subject "..."] [--reply <id>] --body "..."
+cfmail draft show|edit|send|delete <id>
 cfmail wait --from service.com --timeout 300 --links   # blocks until it lands
 cfmail attachment <id> [n]                       # saves to ~/Downloads, prints the path
 cfmail archive | delete <id>...

@@ -44,6 +44,9 @@ Writing
   cfmail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [--as ADDR] [BODY...]
   cfmail reply <id> [--all] [--attach FILE]... [BODY...]
   cfmail forward <id> --to a@x [BODY...]   BODY: a note above it
+  cfmail drafts                            List saved drafts
+  cfmail draft new [--to ...] [--subject S] [--reply ID [--all]] [--forward ID] [BODY...]
+  cfmail draft show|edit|send|delete <id>  Inspect, update, send, or delete a draft
 
 Organizing
   cfmail archive | delete | restore <id>...
@@ -81,7 +84,7 @@ function parseArgs(argv) {
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
-    "before", "max_chars", "attach", "as", "url", "name", "in", "width", "port", "dir",
+    "before", "max_chars", "attach", "as", "url", "name", "in", "width", "port", "dir", "reply", "forward",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
@@ -1936,14 +1939,22 @@ function openBrowser(url) {
 }
 
 function writeAtomic(file, content, mode) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, content, mode !== undefined ? { mode } : undefined);
-  fs.renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, content, { flag: "wx", ...(mode !== undefined ? { mode } : {}) });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 function ejectUi(targetDir, opts) {
   const dir = path.resolve(targetDir);
-  if (fs.existsSync(dir) && !fs.statSync(dir).isDirectory()) {
+  let dirLst = null;
+  try { dirLst = fs.lstatSync(dir); } catch {}
+  if (dirLst?.isSymbolicLink()) die(`refusing to eject into symlink ${dir}`);
+  if (dirLst && !dirLst.isDirectory()) {
     die(`${dir} exists and is not a directory`);
   }
   const htmlPath = path.join(dir, "index.html");
@@ -2075,7 +2086,10 @@ async function runUi(pos, opts) {
           return res.end(JSON.stringify({ error: `upstream request failed: ${e.cause?.message ?? e.message}` }));
         }
         selfUpdate(cfg.url, upstream.headers).catch(() => {});
-        const outHeaders = { "x-content-type-options": "nosniff" };
+        const outHeaders = {
+          "x-content-type-options": "nosniff",
+          "cross-origin-resource-policy": "same-origin",
+        };
         for (const h of PROXY_RES_HEADERS) {
           const v = upstream.headers.get(h);
           if (v !== null) outHeaders[h] = v;
@@ -2212,7 +2226,9 @@ When you build static assets (e.g. \`dist/\`), serve them directly with \`cfmail
 
 ## API endpoints (proxied at \`/api/*\`)
 
-- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, recipients_24h, daily_send_limit, trusted_senders, allowed_recipients, sending_disabled, api_version, features, auth }\`
+Note: \`POST\` and \`PATCH\` requests to \`/api/*\` must include \`content-type: application/json\`.
+
+- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, drafts, recipients_24h, daily_send_limit, trusted_senders, allowed_recipients, sending_disabled, api_version, features, auth }\`
 - \`GET /api/messages\` — query params: \`folder=inbox|sent|archived|trash|all\`, \`unread=1\`, \`trusted=1\`, \`has_attachment=1\`, \`q=\`, \`from=\`, \`to=\`, \`subject=\`, \`since=\`, \`cursor=\`, \`limit=\`, \`wait_ms=\` (up to 60000; long-polls until a matching message arrives). Returns \`{ messages, next_cursor? }\`.
 - \`GET /api/messages/:id[?peek=1]\` — full message (marks read unless \`peek=1\`).
 - \`PATCH /api/messages/:id\` — \`{ is_read?, archived?, deleted? }\`.
@@ -2228,6 +2244,7 @@ When you build static assets (e.g. \`dist/\`), serve them directly with \`cfmail
   - Forward: \`{ forward_id, to, cc?, text?, include_attachments?, from? }\`
   - \`attachments\`: \`[{ filename, type?, content_b64 }]\`
 - \`GET /api/devices\`, \`DELETE /api/devices/:id\` — manage logged-in devices.
+- \`GET /api/drafts\`, \`POST /api/drafts\`, \`GET|PATCH|DELETE /api/drafts/:id\`, \`POST /api/drafts/:id/send\` — create, edit, delete, and send drafts.
 
 ## Security tips
 
@@ -2483,6 +2500,19 @@ button.primary .kbd { border-color: rgba(0, 0, 0, 0.22); color: var(--accent-fg)
 .quick-reply-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg3); }
 
 .empty { margin: auto; text-align: center; color: var(--fg3); padding: 28px; font-size: 13px; }
+.ref-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--hover);
+  color: var(--fg3);
+}
+.ref-pill:hover { color: var(--accent); border-color: var(--sel-line); }
+.draft-form { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.draft-form textarea { min-height: 260px; }
+.draft-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Modals (Compose + Command Palette) */
 .modal-bg {
@@ -2596,6 +2626,7 @@ button.primary .kbd { border-color: rgba(0, 0, 0, 0.22); color: var(--accent-fg)
       <span id="composeErr" style="color:var(--danger);font-size:12px"></span>
       <div style="display:flex;gap:6px">
         <button type="button" id="cancelModal">Cancel</button>
+        <button type="button" id="saveDraftModalBtn">Save draft</button>
         <button type="submit" class="primary" id="sendBtn">Send</button>
       </div>
     </div>
@@ -2615,6 +2646,7 @@ button.primary .kbd { border-color: rgba(0, 0, 0, 0.22); color: var(--accent-fg)
 const FOLDERS = [
   { id: "inbox", label: "Inbox" },
   { id: "unread", label: "Unread" },
+  { id: "drafts", label: "Drafts" },
   { id: "sent", label: "Sent" },
   { id: "archived", label: "Archive" },
   { id: "trash", label: "Trash" },
@@ -2627,9 +2659,11 @@ const state = {
   folder: "inbox",
   q: "",
   messages: [],
+  drafts: [],
   nextCursor: null,
   selectedId: null,
   thread: null,
+  selectedDraft: null,
   composeMode: null,
   htmlCache: new Map(),
   listSeq: 0,
@@ -2663,6 +2697,24 @@ function toast(msg) {
   el.classList.add("show");
   clearTimeout(toast.t);
   toast.t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+async function copyRef(ref) {
+  const id = ref.slice(ref.lastIndexOf(" ") + 1);
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) return toast("Invalid reference ID");
+  try {
+    await navigator.clipboard.writeText(ref);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = ref;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  toast("Copied: " + ref);
 }
 
 const lightMq = window.matchMedia("(prefers-color-scheme: light)");
@@ -2708,9 +2760,13 @@ function safeEmailHtml(raw) {
 
 function renderNav() {
   const unread = state.status?.unread ?? 0;
+  const drafts = state.status?.drafts ?? 0;
   $("nav").innerHTML = FOLDERS.map((f) => {
     const active = f.id === state.folder && !state.q ? "active" : "";
-    const cnt = (f.id === "inbox" || f.id === "unread") && unread ? '<span class="cnt">' + unread + "</span>" : "";
+    let n = 0;
+    if (f.id === "inbox" || f.id === "unread") n = unread;
+    else if (f.id === "drafts") n = drafts;
+    const cnt = n ? '<span class="cnt">' + n + "</span>" : "";
     return '<button class="' + active + '" data-folder="' + f.id + '"><span>' + f.label + "</span>" + cnt + "</button>";
   }).join("");
   $("nav").querySelectorAll("button").forEach((b) => {
@@ -2728,6 +2784,40 @@ function goFolder(folder) {
 
 function renderList() {
   const el = $("list");
+  if (!state.q && state.folder === "drafts") {
+    if (!state.drafts.length) {
+      el.innerHTML = '<div class="empty">No drafts</div>';
+      return;
+    }
+    el.innerHTML = state.drafts.map((d) => {
+      const cls = ["row", d.id === state.selectedId ? "selected" : ""].join(" ");
+      const who = d.to?.length ? "To: " + d.to.join(", ") : d.reply_to_id ? "Reply to " + d.reply_to_id : "(no recipient)";
+      return (
+        '<div class="' + cls + '" data-id="' + esc(d.id) + '">' +
+          '<div class="row-acts">' +
+            '<button type="button" data-act="ref" title="Copy agent ref">Ref</button>' +
+            '<button type="button" data-act="del" title="Delete draft">⌫</button>' +
+          "</div>" +
+          '<div class="row-top"><div class="row-from"><span>' + esc(who) + '</span></div><span class="row-date">' + esc(fmtDate(d.updated_at)) + "</span></div>" +
+          '<div class="row-subj">' + esc(d.subject || "(no subject)") + "</div>" +
+          '<div class="row-snip">' + esc(d.snippet || "") + "</div>" +
+          '<div class="tags"><span class="tag">draft</span><span class="tag">' + esc(d.id) + "</span></div>" +
+        "</div>"
+      );
+    }).join("");
+    el.querySelectorAll(".row").forEach((r) => {
+      const id = r.dataset.id;
+      r.onclick = () => selectDraft(id);
+      r.querySelectorAll(".row-acts button").forEach((b) => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          if (b.dataset.act === "ref") copyRef("cfmail draft show " + id);
+          if (b.dataset.act === "del") deleteDraft(id);
+        };
+      });
+    });
+    return;
+  }
   if (!state.messages.length) {
     el.innerHTML = '<div class="empty">No messages</div>';
     return;
@@ -2744,6 +2834,7 @@ function renderList() {
     return (
       '<div class="' + cls + '" data-id="' + esc(m.id) + '">' +
         '<div class="row-acts">' +
+          '<button type="button" data-act="ref" title="Copy agent ref">Ref</button>' +
           '<button type="button" data-act="arch" title="Archive">✓</button>' +
           '<button type="button" data-act="del" title="Trash">⌫</button>' +
         "</div>" +
@@ -2766,6 +2857,7 @@ function renderList() {
         e.stopPropagation();
         const m = state.messages.find((x) => x.id === id);
         if (!m) return;
+        if (b.dataset.act === "ref") copyRef("cfmail read " + id);
         if (b.dataset.act === "arch") patchId(id, { archived: !m.archived }, !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived"));
         if (b.dataset.act === "del") patchId(id, m.deleted_at ? { deleted: false, archived: false } : { deleted: true }, true);
       };
@@ -2792,6 +2884,22 @@ async function loadStatus() {
 
 async function loadMessages({ append = false } = {}) {
   const seq = ++state.listSeq;
+  if (!state.q && state.folder === "drafts") {
+    try {
+      const res = await api("GET", "/api/drafts");
+      if (seq !== state.listSeq) return;
+      state.drafts = res.drafts || [];
+      state.nextCursor = null;
+      renderNav();
+      renderList();
+    } catch (e) {
+      if (seq !== state.listSeq) return;
+      toast(e.message);
+      state.drafts = [];
+      renderList();
+    }
+    return;
+  }
   const params = new URLSearchParams({ limit: "40" });
   if (state.q) {
     params.set("folder", "all");
@@ -2817,9 +2925,134 @@ async function loadMessages({ append = false } = {}) {
   }
 }
 
+async function selectDraft(id) {
+  const seq = ++state.selectSeq;
+  state.selectedId = id;
+  state.thread = null;
+  $("app").classList.add("reading");
+  renderList();
+  $("reader").innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const d = await api("GET", "/api/drafts/" + encodeURIComponent(id));
+    if (seq !== state.selectSeq) return;
+    state.selectedDraft = d;
+    renderDraft();
+  } catch (e) {
+    if (seq !== state.selectSeq) return;
+    $("reader").innerHTML = '<div class="empty">' + esc(e.message) + "</div>";
+  }
+}
+
+function renderDraft() {
+  const d = state.selectedDraft;
+  if (!d) return renderThread();
+  const ctx = d.reply_to_id ? "Replying to " + d.reply_to_id + (d.reply_all ? " (all)" : "")
+    : d.forward_id ? "Forwarding " + d.forward_id : "Draft";
+  $("reader").innerHTML =
+    '<div class="reader-head">' +
+      '<span class="reader-meta">' + esc(ctx) + ' · <button type="button" class="ref-pill" id="draftRefPill" title="Copy agent ref">' + esc(d.id) + "</button></span>" +
+      '<div class="actions">' +
+        '<button id="backBtn">Back</button>' +
+        '<button id="copyDraftRefBtn">Copy ref</button>' +
+        '<button id="delDraftBtn" class="danger">Delete</button>' +
+      "</div>" +
+    "</div>" +
+    '<div class="reader-body">' +
+      '<form class="draft-form" id="draftEditForm">' +
+        '<label class="field">To <input name="to" value="' + esc((d.to || []).join(", ")) + '" placeholder="person@example.com"></label>' +
+        '<label class="field">Cc <input name="cc" value="' + esc((d.cc || []).join(", ")) + '" placeholder="optional"></label>' +
+        '<label class="field">From <input name="from" value="' + esc(d.from || "") + '" placeholder="' + esc(state.status?.address || "") + '"></label>' +
+        '<label class="field">Subject <input name="subject" value="' + esc(d.subject || "") + '" placeholder="Subject"></label>' +
+        '<label class="field">Message <textarea name="text">' + esc(d.text || "") + "</textarea></label>" +
+        '<div class="draft-bar">' +
+          '<span style="font-size:11.5px;color:var(--fg3)">Updated ' + esc(fmtDate(d.updated_at)) + "</span>" +
+          '<div style="display:flex;gap:6px">' +
+            '<button type="submit" id="saveDraftBtn">Save</button>' +
+            '<button type="button" class="primary" id="sendDraftBtn">Send</button>' +
+          "</div>" +
+        "</div>" +
+      "</form>" +
+    "</div>";
+
+  $("backBtn").onclick = () => $("app").classList.remove("reading");
+  $("draftRefPill").onclick = () => copyRef("cfmail draft show " + d.id);
+  $("copyDraftRefBtn").onclick = () => copyRef("cfmail draft show " + d.id);
+  $("delDraftBtn").onclick = () => deleteDraft(d.id);
+
+  async function saveCurrent() {
+    const f = $("draftEditForm");
+    const updated = await api("PATCH", "/api/drafts/" + encodeURIComponent(d.id), {
+      to: f.to.value.trim(),
+      cc: f.cc.value.trim(),
+      from: f.from.value.trim(),
+      subject: f.subject.value,
+      text: f.text.value,
+    });
+    state.selectedDraft = updated;
+    const idx = state.drafts.findIndex((x) => x.id === d.id);
+    if (idx !== -1) state.drafts[idx] = updated;
+    renderList();
+    return updated;
+  }
+
+  $("draftEditForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $("saveDraftBtn");
+    btn.disabled = true;
+    try {
+      await saveCurrent();
+      toast("Draft saved");
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $("sendDraftBtn").onclick = async () => {
+    const btn = $("sendDraftBtn");
+    btn.disabled = true;
+    try {
+      await saveCurrent();
+      await api("POST", "/api/drafts/" + encodeURIComponent(d.id) + "/send", {});
+      state.drafts = state.drafts.filter((x) => x.id !== d.id);
+      state.selectedDraft = null;
+      state.selectedId = null;
+      $("app").classList.remove("reading");
+      renderList();
+      renderThread();
+      loadStatus().catch(() => {});
+      toast("Draft sent");
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+async function deleteDraft(id) {
+  try {
+    await api("DELETE", "/api/drafts/" + encodeURIComponent(id));
+    state.drafts = state.drafts.filter((x) => x.id !== id);
+    const wasSelected = state.selectedId === id;
+    if (wasSelected) {
+      state.selectedId = null;
+      state.selectedDraft = null;
+      $("app").classList.remove("reading");
+    }
+    renderList();
+    if (wasSelected) renderThread();
+    loadStatus().catch(() => {});
+    toast("Draft deleted");
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
 async function selectMessage(id) {
   const seq = ++state.selectSeq;
   state.selectedId = id;
+  state.selectedDraft = null;
   $("app").classList.add("reading");
   renderList();
   $("reader").innerHTML = '<div class="empty">Loading…</div>';
@@ -2875,7 +3108,9 @@ function renderThread() {
               (msg.from_name ? ' <span style="color:var(--fg3)">&lt;' + esc(msg.from_addr) + "&gt;</span>" : "") +
               '<div>To: ' + esc((msg.to_addrs || []).join(", ")) + cc + "</div></div>" +
           "</div>" +
-          '<div style="display:flex;align-items:center;gap:6px">' + trustTag + htmlToggle + "<span>" + esc(fmtDate(msg.date || msg.created_at)) + "</span></div>" +
+          '<div style="display:flex;align-items:center;gap:6px">' +
+            '<button type="button" class="ref-pill msg-ref-btn" data-id="' + esc(msg.id) + '" title="Copy agent ref: cfmail read ' + esc(msg.id) + '">' + esc(msg.id) + "</button>" +
+            trustTag + htmlToggle + "<span>" + esc(fmtDate(msg.date || msg.created_at)) + "</span></div>" +
         "</div>" +
         '<div class="msg-content"><pre class="msg-text">' + esc(msg.text_body || "(empty)") + "</pre></div>" +
         (atts ? '<div class="atts">' + atts + "</div>" : "") +
@@ -2888,6 +3123,7 @@ function renderThread() {
       '<span class="reader-meta">Thread · ' + countLabel + "</span>" +
       '<div class="actions">' +
         '<button id="backBtn">Back</button>' +
+        '<button id="copyRefBtn" title="Copy agent reference">Copy ref</button>' +
         '<button id="replyAllBtn">Reply all</button>' +
         '<button id="fwdBtn">Forward</button>' +
         '<button id="unreadBtn">' + (m.is_read ? "Mark unread" : "Mark read") + "</button>" +
@@ -2904,6 +3140,7 @@ function renderThread() {
       '<div class="quick-reply-foot">' +
         '<span>From: ' + esc(m.delivered_to || state.status?.address || "") + "</span>" +
         '<div style="display:flex;gap:6px">' +
+          '<button type="button" id="quickDraftBtn">Save draft</button>' +
           '<button type="button" id="fullReplyBtn">Full editor</button>' +
           '<button type="submit" class="primary" id="quickSendBtn">Send reply</button>' +
         "</div>" +
@@ -2911,7 +3148,28 @@ function renderThread() {
     "</form>";
 
   const removeOnArchive = !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived");
+  const threadRef = t.messages.length > 1 ? "cfmail thread " + m.thread_id : "cfmail read " + m.id;
   $("backBtn").onclick = () => $("app").classList.remove("reading");
+  $("copyRefBtn").onclick = () => copyRef(threadRef);
+  $("reader").querySelectorAll(".msg-ref-btn").forEach((b) => {
+    b.onclick = () => copyRef("cfmail read " + b.dataset.id);
+  });
+  $("quickDraftBtn").onclick = async () => {
+    const text = $("quickReplyText").value;
+    const btn = $("quickDraftBtn");
+    btn.disabled = true;
+    try {
+      const d = await api("POST", "/api/drafts", { reply_to_id: m.id, text });
+      const ta = $("quickReplyText");
+      if (ta) ta.value = "";
+      loadStatus().catch(() => {});
+      toast("Saved draft " + d.id);
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
   $("fullReplyBtn").onclick = () => openCompose({ mode: "reply", msg: m, all: false, text: $("quickReplyText").value });
   $("replyAllBtn").onclick = () => openCompose({ mode: "reply", msg: m, all: true });
   $("fwdBtn").onclick = () => openCompose({ mode: "forward", msg: m });
@@ -2929,17 +3187,19 @@ function renderThread() {
     e.preventDefault();
     const text = $("quickReplyText").value.trim();
     if (!text) return;
-    $("quickSendBtn").disabled = true;
+    const btn = $("quickSendBtn");
+    btn.disabled = true;
     try {
       await api("POST", "/api/send", { reply_to_id: m.id, text });
-      $("quickReplyText").value = "";
+      const ta = $("quickReplyText");
+      if (ta) ta.value = "";
       toast("Reply sent");
       loadStatus().catch(() => {});
       selectMessage(m.id);
     } catch (err) {
       toast(err.message);
     } finally {
-      $("quickSendBtn").disabled = false;
+      btn.disabled = false;
     }
   };
 
@@ -2998,7 +3258,7 @@ async function patchId(id, patch, removeFromList = false) {
       if (idx !== -1) state.messages[idx] = { ...state.messages[idx], ...patch };
     }
     renderList();
-    renderThread();
+    if (!state.selectedDraft) renderThread();
     loadStatus().catch(() => {});
   } catch (e) {
     toast(e.message);
@@ -3043,6 +3303,39 @@ $("composeBtn").onclick = () => openCompose({ mode: "new" });
 $("closeModal").onclick = closeCompose;
 $("cancelModal").onclick = closeCompose;
 $("modalBg").onclick = (e) => { if (e.target === $("modalBg")) closeCompose(); };
+
+$("saveDraftModalBtn").onclick = async () => {
+  const f = $("composeForm");
+  const cfg = state.composeMode;
+  $("composeErr").textContent = "";
+  $("saveDraftModalBtn").disabled = true;
+  try {
+    const body = { text: f.text.value };
+    if (f.from.value.trim()) body.from = f.from.value.trim();
+    if (cfg.mode === "new") {
+      if (f.to.value.trim()) body.to = f.to.value.trim();
+      if (f.cc.value.trim()) body.cc = f.cc.value.trim();
+      if (f.subject.value.trim()) body.subject = f.subject.value.trim();
+    } else if (cfg.mode === "reply") {
+      body.reply_to_id = cfg.msg.id;
+      body.reply_all = !!cfg.all;
+    } else if (cfg.mode === "forward") {
+      body.forward_id = cfg.msg.id;
+      if (f.to.value.trim()) body.to = f.to.value.trim();
+      if (f.cc.value.trim()) body.cc = f.cc.value.trim();
+    }
+    const hasFiles = (f.files?.files?.length || 0) > 0;
+    const d = await api("POST", "/api/drafts", body);
+    closeCompose();
+    loadStatus().catch(() => {});
+    if (state.folder === "drafts") loadMessages();
+    toast(hasFiles ? "Saved draft " + d.id + " (attachments are not saved in drafts)" : "Saved draft " + d.id);
+  } catch (err) {
+    $("composeErr").textContent = err.message;
+  } finally {
+    $("saveDraftModalBtn").disabled = false;
+  }
+};
 
 $("composeForm").onsubmit = async (e) => {
   e.preventDefault();
@@ -3098,15 +3391,23 @@ function paletteActions(q) {
     { label: "New message", kbd: "C", run: () => openCompose({ mode: "new" }) },
     { label: "Go to Inbox", run: () => goFolder("inbox") },
     { label: "Go to Unread", run: () => goFolder("unread") },
+    { label: "Go to Drafts", run: () => goFolder("drafts") },
     { label: "Go to Sent", run: () => goFolder("sent") },
     { label: "Go to Archive", run: () => goFolder("archived") },
     { label: "Go to Trash", run: () => goFolder("trash") },
     { label: "Toggle Light / Dark theme", run: () => $("themeBtn").click() },
     { label: "Refresh mailbox", run: () => { loadStatus().catch(() => {}); loadMessages(); } },
   ];
-  if (state.thread) {
-    const m = state.thread.focus;
+  if (state.selectedDraft) {
+    const d = state.selectedDraft;
     base.splice(1, 0,
+      { label: "Copy agent ref (cfmail draft show " + d.id + ")", run: () => copyRef("cfmail draft show " + d.id) },
+    );
+  } else if (state.thread) {
+    const m = state.thread.focus;
+    const ref = state.thread.messages.length > 1 ? "cfmail thread " + m.thread_id : "cfmail read " + m.id;
+    base.splice(1, 0,
+      { label: "Copy agent ref (" + ref + ")", run: () => copyRef(ref) },
       { label: m.archived ? "Unarchive current message" : "Archive current message", kbd: "E", run: () => $("archBtn")?.click() },
       { label: m.deleted_at ? "Restore from Trash" : "Move current message to Trash", run: () => $("delBtn")?.click() },
     );
@@ -3174,13 +3475,17 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "c") { e.preventDefault(); openCompose({ mode: "new" }); }
   else if (e.key === "r" && state.thread) { e.preventDefault(); $("quickReplyText")?.focus(); }
   else if (e.key === "e" && state.thread) { e.preventDefault(); $("archBtn")?.click(); }
-  else if ((e.key === "j" || e.key === "k") && state.messages.length) {
+  else if (e.key === "j" || e.key === "k") {
+    const isDrafts = !state.q && state.folder === "drafts";
+    const items = isDrafts ? state.drafts : state.messages;
+    if (!items.length) return;
     e.preventDefault();
-    const idx = state.messages.findIndex((m) => m.id === state.selectedId);
+    const idx = items.findIndex((x) => x.id === state.selectedId);
     const next = e.key === "j"
-      ? (idx === -1 ? 0 : Math.min(state.messages.length - 1, idx + 1))
+      ? (idx === -1 ? 0 : Math.min(items.length - 1, idx + 1))
       : (idx <= 0 ? 0 : idx - 1);
-    selectMessage(state.messages[next].id);
+    if (isDrafts) selectDraft(items[next].id);
+    else selectMessage(items[next].id);
   }
 });
 
@@ -3233,6 +3538,8 @@ async function main() {
   if (saving && screenshotting) die("--save and --screenshot can't be combined");
   const uiOnly = ["eject", "port", "dir", "builtin", "no_open", "force"].find((k) => opts[k] !== undefined);
   if (uiOnly && !["ui", "help", "-h", "--help", undefined].includes(cmd)) die(`--${uiOnly.replace(/_/g, "-")} works only with ui`);
+  const draftOnly = ["reply", "forward"].find((k) => opts[k] !== undefined);
+  if (draftOnly && !["draft", "help", "-h", "--help", undefined].includes(cmd)) die(`--${draftOnly} works only with draft`);
   // "read --save <id>" / "read --screenshot <id>": the word after the flag was the id, not a path (ids have no dot or slash).
   if (saving && !pos.length && typeof opts.save === "string" && /^[\w-]+$/.test(opts.save)) {
     [pos[0], opts.save] = [opts.save, true];
@@ -3252,7 +3559,8 @@ async function main() {
       const s = await getStatus();
       if (opts.json || opts.json_full) return console.log(JSON.stringify(s, null, opts.json_full ? 2 : 0));
       console.log(`${bold(s.address)}`);
-      console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}`);
+      const draftsPart = s.drafts ? `   drafts: ${s.drafts}` : "";
+      console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}${draftsPart}`);
       console.log(`send quota: ${s.recipients_24h}/${s.daily_send_limit} recipients in last 24h`);
       console.log(dim(`trusted senders: ${s.trusted_senders.join(", ") || "(none)"}`));
       console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
@@ -3361,6 +3669,94 @@ async function main() {
       await requireFeature("forward", "forward");
       const body = { forward_id: id, to: opts.to ?? die("--to is required"), cc: opts.cc, text: await readBody(opts, pos.slice(1)), from: opts.as };
       return doSend(body, opts);
+    }
+
+    case "drafts": {
+      await requireFeature("drafts", "drafts");
+      const r = await api("GET", "/api/drafts");
+      if (opts.json || opts.json_full) return console.log(JSON.stringify(r.drafts, null, opts.json_full ? 2 : 0));
+      if (!r.drafts.length) return console.log("No drafts.");
+      for (const d of r.drafts) {
+        const to = d.to?.length ? d.to.join(", ") : d.reply_to_id ? `(reply to ${d.reply_to_id})` : "(no recipient)";
+        const subj = clean(d.subject || "(no subject)");
+        console.log(`${bold(d.id)}  ${dim(when(d.updated_at).padEnd(10))}  ${to}  —  ${subj}`);
+      }
+      return;
+    }
+
+    case "draft": {
+      await requireFeature("drafts", "drafts");
+      const [sub, ...args] = pos;
+      if (!sub) die("usage: cfmail draft new|show|edit|send|delete ...");
+      if (sub === "new" || sub === "create") {
+        const body = {
+          to: opts.to,
+          cc: opts.cc,
+          from: opts.as,
+          subject: opts.subject,
+          text: await readBody(opts, args),
+          html: opts.html_file ? fs.readFileSync(opts.html_file, "utf8") : undefined,
+          reply_to_id: opts.reply,
+          reply_all: opts.all ? true : undefined,
+          forward_id: opts.forward,
+        };
+        const d = await api("POST", "/api/drafts", body);
+        if (opts.json || opts.json_full) return console.log(JSON.stringify(d, null, opts.json_full ? 2 : 0));
+        console.log(`Saved draft ${bold(d.id)}`);
+        return;
+      }
+      if (sub === "edit" || sub === "update") {
+        const id = args[0] ?? die("usage: cfmail draft edit <id> [--to ...] [--subject ...] [BODY...]");
+        if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
+        const body = {};
+        if (opts.to !== undefined) body.to = opts.to;
+        if (opts.cc !== undefined) body.cc = opts.cc;
+        if (opts.as !== undefined) body.from = opts.as;
+        if (opts.subject !== undefined) body.subject = opts.subject;
+        if (opts.html_file) body.html = fs.readFileSync(opts.html_file, "utf8");
+        if (opts.reply !== undefined) body.reply_to_id = opts.reply;
+        if (opts.all) body.reply_all = true;
+        if (opts.forward !== undefined) body.forward_id = opts.forward;
+        const text = await readBody(opts, args.slice(1));
+        if (text !== undefined) body.text = text;
+        if (!Object.keys(body).length) die("nothing to update");
+        const d = await api("PATCH", `/api/drafts/${encodeURIComponent(id)}`, body);
+        if (opts.json || opts.json_full) return console.log(JSON.stringify(d, null, opts.json_full ? 2 : 0));
+        console.log(`Updated draft ${bold(d.id)}`);
+        return;
+      }
+      if (sub === "send") {
+        const id = args[0] ?? die("usage: cfmail draft send <id>");
+        if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
+        const r = await api("POST", `/api/drafts/${encodeURIComponent(id)}/send`, {});
+        if (opts.json || opts.json_full) return console.log(JSON.stringify(r, null, opts.json_full ? 2 : 0));
+        console.log(`Sent draft ${id} as ${bold(r.id)} to ${(r.to ?? []).join(", ")}`);
+        if (r.warning) console.error(dim(`note: ${r.warning}`));
+        return;
+      }
+      if (sub === "delete" || sub === "rm") {
+        const id = args[0] ?? die("usage: cfmail draft delete <id>");
+        if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
+        const r = await api("DELETE", `/api/drafts/${encodeURIComponent(id)}`);
+        if (opts.json || opts.json_full) return console.log(JSON.stringify(r, null, opts.json_full ? 2 : 0));
+        console.log(`Deleted draft ${id}`);
+        return;
+      }
+      const id = sub === "show" ? (args[0] ?? die("usage: cfmail draft show <id>")) : sub;
+      if (!ID_RE.test(id)) die(sub === "show" ? `not a draft id: ${id}` : `unknown draft subcommand: ${sub} (expected new|show|edit|send|delete)`);
+      const d = await api("GET", `/api/drafts/${encodeURIComponent(id)}`);
+      if (opts.json || opts.json_full) return console.log(JSON.stringify(d, null, opts.json_full ? 2 : 0));
+      console.log(`Draft:   ${bold(d.id)}`);
+      if (d.from) console.log(`From:    ${d.from}`);
+      if (d.to?.length) console.log(`To:      ${d.to.join(", ")}`);
+      if (d.cc?.length) console.log(`Cc:      ${d.cc.join(", ")}`);
+      if (d.reply_to_id) console.log(`Reply:   ${d.reply_to_id}${d.reply_all ? " (all)" : ""}`);
+      if (d.forward_id) console.log(`Forward: ${d.forward_id}`);
+      console.log(`Subject: ${clean(d.subject || "(no subject)")}`);
+      console.log(`Updated: ${d.updated_at}`);
+      console.log("");
+      console.log(d.text || "(empty)");
+      return;
     }
 
     case "attachment":

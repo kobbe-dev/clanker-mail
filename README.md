@@ -116,6 +116,7 @@ cfmail ui --eject               # write index.html + API.md to ~/.config/cfmail/
 cfmail ui ./my-gui --port 4123  # serve any static directory (SPA fallback included)
 ```
 
+- The built-in UI includes a **Drafts** folder (shared with `cfmail drafts` / `cfmail draft`), a `⌘K` command palette, system-detected light/dark theme, and 1-click **Copy ref** buttons (`cfmail read <id>`, `cfmail thread <id>`, `cfmail draft show <id>`) to hand specific emails or drafts to an AI agent.
 - Ejecting writes a single zero-dependency `index.html` plus `API.md`, so you (or an agent) can modify it directly or replace it with your own static build.
 - When developing with Vite, Next, or similar, keep `cfmail ui --no-open` running and proxy `/api` to `http://127.0.0.1:4123` (with `changeOrigin: true` and `origin: "http://127.0.0.1:4123"`, as shown in the ejected `API.md`).
 - The local server binds to `127.0.0.1` only, checks `Host` / `Origin` / `Sec-Fetch-Site` on `/api/*`, sends `X-Frame-Options: DENY` and a strict CSP, and the built-in UI renders HTML mail inside a sandboxed `<iframe>` with remote resources and meta-refresh blocked.
@@ -173,6 +174,9 @@ Self-update only replaces installed copies: never when the file or its folder is
 | POST | `/api/messages/bulk` | `{ids: [...≤500], set: {is_read?, archived?, deleted?}}` → `{updated, missing}` |
 | GET | `/api/messages/:id/raw` · `/html` · `/attachments/:n` | Raw content |
 | GET | `/api/threads/:thread_id[?include_deleted=1]` | Conversation |
+| GET · POST | `/api/drafts` | List drafts (`{drafts}`), or create one (`{to?, cc?, from?, subject?, text?, html?, reply_to_id?, reply_all?, forward_id?}`) |
+| GET · PATCH · DELETE | `/api/drafts/:id` | Read, update, or delete a draft |
+| POST | `/api/drafts/:id/send` | Send a draft through `/api/send` rules and delete it on success |
 | POST | `/api/send` | `{to, cc?, subject, text?, html?, attachments?}`, `{reply_to_id, reply_all?, text}` or `{forward_id, to, text?, include_attachments?}`. Any of them takes `from` (an address on `FROM_ADDRESS`'s domain); the response includes the `from` used |
 
 Attachments are `[{filename, type?, content_b64}]`: at most 32 and 18 MiB in total, so the message stays under Email Sending's 25 MiB limit. Extensions in `BLOCKED_ATTACHMENT_EXT` are refused. Error codes:
