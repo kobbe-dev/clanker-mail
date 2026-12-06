@@ -55,23 +55,23 @@ describe("bundled CLI, skill and installer", () => {
 
 describe("setup page", () => {
   it("shows what's missing without revealing values", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "none", API_TOKEN: "", TRUSTED_SENDERS: "none" });
+    const { env } = makeEnv({ AGENT_EMAIL: "none", API_TOKEN: "", ACCESS_EMAILS: "none" });
     await clearDb(env);
     const html = await (await api(env, "GET", "/", undefined, null)).text();
     expect(html).toContain("curl -fsSL https://worker.example/install | sh");
-    expect(html).toContain("<b>A way to log in</b><p>");
-    expect(html).toContain("Set the <code>FROM_ADDRESS</code> secret");
+    expect(html).toContain("<b>Access emails (login)</b><p>");
+    expect(html).toContain("Set the <code>AGENT_EMAIL</code> secret");
     expect(html).toContain("Email Routing");
     expect(html).toContain("Onboard Domain");
   });
 
   it("marks configured steps done and never prints settings", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "claude@agent.mydomain.dev" });
+    const { env } = makeEnv({ AGENT_EMAIL: "claude@agent.mydomain.dev" });
     await clearDb(env);
     await deliver(env, eml({ from: "boss@example.org", subject: "hi" }));
     const html = await (await api(env, "GET", "/", undefined, null)).text();
-    expect(html).not.toContain("<b>A way to log in</b><p>");
-    expect(html).not.toContain("Set the <code>FROM_ADDRESS</code> secret");
+    expect(html).not.toContain("<b>Access emails (login)</b><p>");
+    expect(html).not.toContain("Set the <code>AGENT_EMAIL</code> secret");
     for (const secret of ["testtoken-0123456789", "claude@agent.mydomain.dev", "boss@example.org", "trusted.example"]) {
       expect(html).not.toContain(secret);
     }
@@ -85,10 +85,11 @@ describe("setup page", () => {
 });
 
 describe("setting keywords", () => {
-  it("TRUSTED_SENDERS=none trusts nobody; ALLOWED_RECIPIENTS=anyone allows anyone", async () => {
-    const { env, sent } = makeEnv({ TRUSTED_SENDERS: "none", ALLOWED_RECIPIENTS: "anyone" });
+  it("ACCESS_EMAILS=none trusts nobody; ALLOWED_RECIPIENTS=anyone allows anyone", async () => {
+    const { env, sent } = makeEnv({ ACCESS_EMAILS: "none", ALLOWED_RECIPIENTS: "anyone" });
     const s = await apiJson(env, "GET", "/api/status");
-    expect(s.trusted_senders).toEqual([]);
+    expect(s.access_emails).toEqual([]);
+    expect(s.daily_send_limit).toBeNull();
     expect(s.allowed_recipients).toEqual([]);
     expect(s.sending_disabled).toBeUndefined();
     expect((await apiJson(makeEnv({ ALLOWED_RECIPIENTS: "-" }).env, "GET", "/api/status")).sending_disabled).toBeUndefined();
@@ -108,23 +109,23 @@ describe("setting keywords", () => {
 
   it("refuses an API_TOKEN that is short or a placeholder, and says why", async () => {
     for (const t of ["short", "change-me-change-me-123"]) {
-      const { env } = makeEnv({ API_TOKEN: t, TRUSTED_SENDERS: "none" });
+      const { env } = makeEnv({ API_TOKEN: t, ACCESS_EMAILS: "none" });
       const res = await api(env, "GET", "/api/status", undefined, t);
       expect(res.status).toBe(503);
       expect((await res.json<any>()).code).toBe("NOT_CONFIGURED");
       const html = await (await api(env, "GET", "/", undefined, null)).text();
-      expect(html).toContain("<b>A way to log in</b><p>");
+      expect(html).toContain("<b>Access emails (login)</b><p>");
     }
   });
 
-  it("flags the example from address on the setup page", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "claude@agent.example.com" });
+  it("flags the example agent email on the setup page", async () => {
+    const { env } = makeEnv({ AGENT_EMAIL: "claude@agent.example.com" });
     const html = await (await api(env, "GET", "/", undefined, null)).text();
-    expect(html).toContain("Set the <code>FROM_ADDRESS</code> secret");
+    expect(html).toContain("Set the <code>AGENT_EMAIL</code> secret");
   });
 
-  it("send fails clearly when FROM_ADDRESS is unset", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "none" });
+  it("send fails clearly when AGENT_EMAIL is unset", async () => {
+    const { env } = makeEnv({ AGENT_EMAIL: "none" });
     const res = await api(env, "POST", "/api/send", { to: "a@b.example", subject: "s", text: "t" });
     expect(res.status).toBe(500);
     expect((await res.json<any>()).code).toBe("NOT_CONFIGURED");

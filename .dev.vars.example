@@ -1,11 +1,9 @@
-# Secrets. The Deploy to Cloudflare button prompts for these; for local dev, copy to .dev.vars and fill in.
-# The optional admin token (API_TOKEN) isn't loaded from here locally, since wrangler only loads the secrets
-# wrangler.jsonc lists; use `npx wrangler dev --var API_TOKEN:<16+ characters>` instead.
-# The address the agent sends from and receives at.
-FROM_ADDRESS=
-# Your own addresses or @domains, comma-separated. "none" = trust nobody.
-TRUSTED_SENDERS=
-# Who the agent may send to. "anyone" = no restriction; "none" = sending disabled.
-ALLOWED_RECIPIENTS=anyone
-# Optional verified address that gets a copy of every inbound mail. "none" = off.
-FORWARD_TO=none
+# Copy to .dev.vars for local dev (`npx wrangler dev`).
+# Required (left blank here so the Deploy to Cloudflare button doesn't pre-fill placeholders):
+AGENT_EMAIL=
+ACCESS_EMAILS=
+
+# Wrangler only loads .dev.vars keys declared in wrangler.jsonc (AGENT_EMAIL, ACCESS_EMAILS).
+# To set optional vars locally (API_TOKEN, FROM_NAME, ALLOWED_RECIPIENTS, DAILY_SEND_LIMIT,
+# ALLOWED_ATTACHMENT_EXT, FORWARD_TO), pass them via --var:
+#   npx wrangler dev --var API_TOKEN:devtoken-devtoken --var DAILY_SEND_LIMIT:50

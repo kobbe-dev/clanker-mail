@@ -6,27 +6,19 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
-  // Personal settings are secrets, not vars, so they stay out of the repo and survive every deploy
-  // (deploys never delete secrets). Set them with the Deploy button's prompts, ./deploy.sh
-  // (from config.env), the dashboard, or `npx wrangler secret put NAME`:
-  //   FROM_ADDRESS       the address the agent sends from
-  //   TRUSTED_SENDERS    comma-separated addresses or "@domain.com"; empty or "none" = trust nobody
-  //   ALLOWED_RECIPIENTS same format; empty or "anyone" = may send to anyone, "none" = sending disabled
-  //   FORWARD_TO         optional: forward every inbound mail to this verified address
-  // Optional, not prompted for:
-  //   API_TOKEN          admin token (16+ characters) for `cfmail login --token`, when email login
-  //                      (`cfmail login`, approved from a TRUSTED_SENDERS address) isn't an option
+  // Required secrets prompted by the Deploy button, ./deploy.sh, or `npx wrangler secret put`:
+  //   AGENT_EMAIL    the address the agent sends from and receives at (e.g. claude@agent.yourdomain.com)
+  //   ACCESS_EMAILS  your own email(s) or "@domain.com" to approve logins and mark inbound mail trusted
+  //
+  // Optional settings (not prompted on deploy; add in Worker Settings > Variables and Secrets if needed):
+  //   FROM_NAME               display name for outbound mail (default: capitalized local-part of AGENT_EMAIL)
+  //   ALLOWED_RECIPIENTS      restrict who the agent can email; "none" disables sending (default: anyone)
+  //   DAILY_SEND_LIMIT        max outbound recipients per rolling 24h (default: unlimited)
+  //   ALLOWED_ATTACHMENT_EXT  comma-separated allowed extensions, "*" for all, "none" for none
+  //   FORWARD_TO              forward a copy of every inbound mail to a verified Email Routing address
+  //   API_TOKEN               admin token (16+ chars) for headless `cfmail login --token`
   "secrets": {
-    "required": ["FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"]
-  },
-
-  // Non-personal defaults. Change them here (in your copy of the repo) or in the dashboard.
-  "vars": {
-    "FROM_NAME": "Claude",
-    // Max outbound recipients (to + cc, summed over messages) per rolling 24h.
-    "DAILY_SEND_LIMIT": "50",
-    // Attachment extensions the Worker refuses to send (comma-separated, no dots).
-    "BLOCKED_ATTACHMENT_EXT": "exe,bat,cmd,scr,vbs,js,msi,ps1"
+    "required": ["AGENT_EMAIL", "ACCESS_EMAILS"]
   },
 
   // Optional: let Wrangler create the Email Routing rule on deploy instead of the dashboard.

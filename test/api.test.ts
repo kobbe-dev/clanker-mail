@@ -214,7 +214,7 @@ describe("drafts", () => {
     expect(updated.to).toEqual(["alice@example.com", "bob@example.com"]);
 
     const del = await apiJson(env, "DELETE", `/api/drafts/${created.id}`);
-    expect(del).toEqual({ deleted: created.id });
+    expect(del).toMatchObject({ deleted: created.id, __status: 200 });
     expect((await api(env, "GET", `/api/drafts/${created.id}`)).status).toBe(404);
     expect((await apiJson(env, "GET", "/api/status")).drafts).toBe(0);
   });

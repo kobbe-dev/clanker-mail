@@ -115,7 +115,7 @@ describe("email login (pairing)", () => {
     await approve(env, `Re: ${s.code}`);
     await approve(env, s.code, "boss@example.org", { inReplyTo: "earlier@example.org" });
     await approve(env, `please approve ${s.code} thanks`);
-    const own = makeEnv({ TRUSTED_SENDERS: "boss@example.org,agent.example.com" }).env;
+    const own = makeEnv({ ACCESS_EMAILS: "boss@example.org,agent.example.com" }).env;
     await approve(own, s.code, "claude@agent.example.com");
     await approve(own, s.code, "research@agent.example.com"); // reachable with send --as
     expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
@@ -157,8 +157,8 @@ describe("email login (pairing)", () => {
     expect((await api(env, "GET", "/api/status", undefined, p.token)).status).toBe(200);
   });
 
-  it("needs FROM_ADDRESS, and refuses non-object bodies with 400", async () => {
-    const r = await post(makeEnv({ FROM_ADDRESS: "none" }).env, "/pair/start", {});
+  it("needs AGENT_EMAIL, and refuses non-object bodies with 400", async () => {
+    const r = await post(makeEnv({ AGENT_EMAIL: "none" }).env, "/pair/start", {});
     expect(r.__status).toBe(409);
     expect(r.code).toBe("NOT_CONFIGURED");
     expect((await post(env, "/pair/start", null)).__status).toBe(400);
@@ -203,7 +203,7 @@ describe("email login (pairing)", () => {
   });
 
   it("is off without trusted senders", async () => {
-    const off = makeEnv({ TRUSTED_SENDERS: "none" }).env;
+    const off = makeEnv({ ACCESS_EMAILS: "none" }).env;
     const r = await post(off, "/pair/start", {});
     expect(r.__status).toBe(409);
     expect(r.code).toBe("PAIRING_UNAVAILABLE");
@@ -243,12 +243,14 @@ describe("devices", () => {
     expect(sent[0].text).toContain("the admin token (API_TOKEN)");
     expect(sent[0].text).toContain(d.device_id);
 
-    const { env: none, sent: sentNone } = makeEnv({ TRUSTED_SENDERS: "@trusted.example" } as any);
+    const { env: none, sent: sentNone } = makeEnv({ ACCESS_EMAILS: "@trusted.example" } as any);
     expect(((await apiJson(none, "POST", "/api/devices", { name: "ci" })) as any).__status).toBe(201);
     expect(sentNone).toEqual([]); // a @domain entry names nobody to tell
 
     // Neither a used-up send quota nor an allowlist without the owner silences it.
-    const { env: tight, sent: sentTight } = makeEnv({ ALLOWED_RECIPIENTS: "nobody@else.example", DAILY_SEND_LIMIT: "0" } as any);
+    const { env: tight, sent: sentTight } = makeEnv({ ALLOWED_RECIPIENTS: "nobody@else.example", DAILY_SEND_LIMIT: "1" } as any);
+    await apiJson(tight, "POST", "/api/send", { to: "nobody@else.example", subject: "fill quota", text: "x" });
+    sentTight.length = 0;
     await apiJson(tight, "POST", "/api/devices", { name: "ci" });
     expect(sentTight.map((m) => m.to)).toEqual([["boss@example.org"]]);
     // ...but ALLOWED_RECIPIENTS=none turns all sending off, the notice included.
@@ -306,16 +308,16 @@ describe("devices", () => {
 });
 
 describe("setup page", () => {
-  it("is ready with trusted senders and no admin token", async () => {
-    const e = makeEnv({ API_TOKEN: undefined, FROM_ADDRESS: "claude@agent.mydomain.dev" }).env;
+  it("is ready with access emails and no admin token", async () => {
+    const e = makeEnv({ API_TOKEN: undefined, AGENT_EMAIL: "claude@agent.mydomain.dev" }).env;
     const html = await (await api(e, "GET", "/", undefined, null)).text();
     expect(html).toContain("Configured.");
   });
 
-  it("asks for trusted senders or an admin token when neither is set", async () => {
-    const e = makeEnv({ API_TOKEN: undefined, TRUSTED_SENDERS: "none" }).env;
+  it("asks for access emails or an admin token when neither is set", async () => {
+    const e = makeEnv({ API_TOKEN: undefined, ACCESS_EMAILS: "none" }).env;
     const html = await (await api(e, "GET", "/", undefined, null)).text();
-    expect(html).toContain("A way to log in");
+    expect(html).toContain("Access emails (login)");
     expect(html).toContain("A few settings are still missing.");
   });
 });

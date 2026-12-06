@@ -14,17 +14,11 @@
       "R2"
     ],
     "bindings": {
-      "FROM_ADDRESS": {
-        "description": "The address the agent sends from and receives at, for example `claude@agent.yourdomain.com`. Its domain must be on Cloudflare. A subdomain keeps it away from your main domain's mail."
+      "AGENT_EMAIL": {
+        "description": "The agent's email address, e.g. `claude@agent.yourdomain.com`. Its domain must be on Cloudflare; a subdomain keeps it separate from your main mail."
       },
-      "TRUSTED_SENDERS": {
-        "description": "Your own addresses, comma-separated: full addresses or `@yourcompany.com`. Mail from them (with DMARC passing) is shown as trusted; everything else is marked untrusted. `cfmail login` also uses them: you approve a new machine by emailing it a code from one of them. Type `none` to trust nobody (then logging in needs an `API_TOKEN` secret)."
-      },
-      "ALLOWED_RECIPIENTS": {
-        "description": "Who the agent may send to, same format. Type `anyone` for no restriction (still capped by `DAILY_SEND_LIMIT`), or `none` to disable sending."
-      },
-      "FORWARD_TO": {
-        "description": "Optional: forward a copy of every inbound mail to this address (it must be a verified Email Routing destination). Type `none` to skip."
+      "ACCESS_EMAILS": {
+        "description": "Your email address(es) or `@yourdomain.com` (comma-separated). Used to approve `cfmail login` by email and mark your inbound mail as trusted."
       }
     }
   },

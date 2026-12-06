@@ -13,7 +13,7 @@ async function receive(env: any, envelopeTo: string, o: Parameters<typeof eml>[0
 describe("addresses: inbound", () => {
   beforeEach(() => clearDb(makeEnv().env));
 
-  it("keeps all mail in one inbox and names the address only when it isn't FROM_ADDRESS", async () => {
+  it("keeps all mail in one inbox and names the address only when it isn't AGENT_EMAIL", async () => {
     const { env } = makeEnv();
     await receive(env, SELF_ADDR, { subject: "mine" });
     await receive(env, `Research@${DOMAIN}`, { subject: "theirs" });
@@ -48,7 +48,7 @@ describe("addresses: sending", () => {
   beforeEach(() => clearDb(makeEnv().env));
   const base = { to: "a@example.net", subject: "s", text: "t" };
 
-  it("sends from FROM_ADDRESS by default and from any address on the domain on request", async () => {
+  it("sends from AGENT_EMAIL by default and from any address on the domain on request", async () => {
     const { env, sent } = makeEnv();
     const a = await apiJson(env, "POST", "/api/send", base);
     expect(a.from).toBe(SELF_ADDR);

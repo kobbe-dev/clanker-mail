@@ -94,17 +94,17 @@ a.go { font-size:14px; font-weight:600; margin-left:6px; white-space:nowrap; }
 <p class="sub">${ready ? "Configured. Install the CLI on any machine:" : "A few settings are still missing."}</p>
 <h2>Install the CLI and Claude Code skill</h2>
 <pre><code>curl -fsSL ${esc(origin)}/install | sh</code></pre>
-<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. It runs <code>cfmail login</code>: you approve the machine by emailing it a code from one of your trusted addresses. The CLI keeps itself in step with this Worker.</p>
+<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. It runs <code>cfmail login</code>: you approve the machine by emailing it a code from one of your access emails. The CLI keeps itself in step with this Worker.</p>
 <h2>Settings</h2>
 <ul>${rows}</ul>
 <h2>In the Cloudflare dashboard</h2>
-<p class="sub" style="margin:0 0 8px;font-size:14px">The links open the right page in your account; you pick the domain there. Use the from address's <em>exact</em> domain: for <code>claude@agent.example.com</code> that's <code>agent.example.com</code>, not <code>example.com</code>.</p>
+<p class="sub" style="margin:0 0 8px;font-size:14px">The links open the right page in your account; you pick the domain there. Use <code>AGENT_EMAIL</code>'s <em>exact</em> domain: for <code>claude@agent.example.com</code> that's <code>agent.example.com</code>, not <code>example.com</code>.</p>
 <ul>
-<li><span class="mark">1</span><div><b>Sending</b> ${go(DASHBOARD.sending, "Email Sending")}<p><b>Onboard Domain</b> → the from address's domain, and wait until it shows as verified. A subdomain is onboarded on its own: onboarding the parent domain doesn't cover it. Sending to anyone other than verified addresses needs the ${go(DASHBOARD.plans, "Workers Paid plan")}.</p></div></li>
+<li><span class="mark">1</span><div><b>Sending</b> ${go(DASHBOARD.sending, "Email Sending")}<p><b>Onboard Domain</b> → your agent email's domain, and wait until it shows as verified. A subdomain is onboarded on its own: onboarding the parent domain doesn't cover it. Sending to anyone other than verified addresses needs the ${go(DASHBOARD.plans, "Workers Paid plan")}.</p></div></li>
 <li><span class="mark">2</span><div><b>Receiving</b> ${go(DASHBOARD.routing, "Email Routing")}<p>Select the zone (your apex domain), then:</p>
-<p><b>From address on the apex</b> (<code>claude@example.com</code>): <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → ${worker}, so every address on the domain gets mail.</p>
-<p><b>On a subdomain</b> (<code>claude@agent.example.com</code>): catch-all only works on the apex. Under <b>Settings → Subdomains</b> add the subdomain, then <b>Routing Rules → Create address</b> for the from address → <b>Send to a Worker</b> → ${worker}. Each other address needs its own rule. Turn on <b>Settings → Subaddressing</b> for <code>+tag</code> addresses.</p></div></li>
-<li><span class="mark">3</span><div><b>Check both</b><p>Once the CLI is installed, run <code>cfmail setup-check</code>. The Worker mails one of your trusted addresses; reply to it, and the CLI ticks off sending, receiving and the trust check, or says which step to fix.</p></div></li>
+<p><b>Agent email on the apex</b> (<code>claude@example.com</code>): <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → ${worker}, so every address on the domain gets mail.</p>
+<p><b>On a subdomain</b> (<code>claude@agent.example.com</code>): catch-all only works on the apex. Under <b>Settings → Subdomains</b> add the subdomain, then <b>Routing Rules → Create address</b> for your agent email → <b>Send to a Worker</b> → ${worker}. Each other address needs its own rule. Turn on <b>Settings → Subaddressing</b> for <code>+tag</code> addresses.</p></div></li>
+<li><span class="mark">3</span><div><b>Check both</b><p>Once the CLI is installed, run <code>cfmail setup-check</code>. The Worker mails one of your access emails; reply to it, and the CLI ticks off sending, receiving and the trust check, or says which step to fix.</p></div></li>
 </ul>
 <p class="sub" style="margin-top:16px;font-size:14px">Uptime checks: <code>/health</code>.</p>
 </main>

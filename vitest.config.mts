@@ -8,12 +8,8 @@ export default defineConfig({
       miniflare: {
         bindings: {
           API_TOKEN: "testtoken-0123456789",
-          FROM_ADDRESS: "claude@agent.example.com",
-          FROM_NAME: "Claude",
-          TRUSTED_SENDERS: "boss@example.org,@trusted.example",
-          ALLOWED_RECIPIENTS: "",
-          DAILY_SEND_LIMIT: "50",
-          FORWARD_TO: "",
+          AGENT_EMAIL: "claude@agent.example.com",
+          ACCESS_EMAILS: "boss@example.org,@trusted.example",
         },
       },
     }),

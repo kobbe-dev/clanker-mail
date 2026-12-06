@@ -35,7 +35,7 @@ async function reply(e: Env, from: string, subject: string, o: { dmarc?: boolean
 
 describe("setup page deep links", () => {
   it("links each dashboard step to its Cloudflare page and names this Worker, without settings or DB reads", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "claude@agent.mydomain.dev" });
+    const { env } = makeEnv({ AGENT_EMAIL: "claude@agent.mydomain.dev" });
     // The page must render without touching the mailbox.
     const noDb = { ...env, MAILBOX: new Proxy({}, { get: () => { throw new Error("mailbox read on the public page"); } }) } as unknown as Env;
     const res = await worker.fetch(new Request("https://agent-mail.someone.workers.dev/"), noDb);
@@ -57,7 +57,7 @@ describe("setup page deep links", () => {
   });
 
   it("links the secrets page from a missing setting, and says 'this Worker' on a custom domain", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "none" });
+    const { env } = makeEnv({ AGENT_EMAIL: "none" });
     const html = await (await api(env, "GET", "/", undefined, null)).text();
     expect(html).toContain('href="https://dash.cloudflare.com/?to=/:account/workers-and-pages"');
     expect(html).toContain("→ this Worker.");
@@ -134,7 +134,7 @@ describe("setup check", () => {
       expect(res.status).toBe(400);
       expect(await res.json<any>()).toMatchObject({ code: "SETUP_CHECK_RECIPIENT", links: { routing: `${DASH}routing` } });
     }
-    const none = await api(makeEnv({ TRUSTED_SENDERS: "@trusted.example" }).env, "POST", "/api/setup-check", {});
+    const none = await api(makeEnv({ ACCESS_EMAILS: "@trusted.example" }).env, "POST", "/api/setup-check", {});
     expect(none.status).toBe(409);
     expect(sent).toHaveLength(0);
   });

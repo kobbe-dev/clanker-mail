@@ -10,13 +10,13 @@ export interface Env {
   EMAIL: SendEmail;
   /** Optional admin token: accepted as a bearer token, and the only one that can mint devices directly. */
   API_TOKEN?: string;
-  FROM_ADDRESS: string;
-  FROM_NAME: string;
-  TRUSTED_SENDERS: string;
-  ALLOWED_RECIPIENTS: string;
-  DAILY_SEND_LIMIT: string;
-  FORWARD_TO: string;
-  BLOCKED_ATTACHMENT_EXT?: string;
+  AGENT_EMAIL: string;
+  ACCESS_EMAILS: string;
+  FROM_NAME?: string;
+  ALLOWED_RECIPIENTS?: string;
+  DAILY_SEND_LIMIT?: string;
+  FORWARD_TO?: string;
+  ALLOWED_ATTACHMENT_EXT?: string;
 }
 
 const db = (env: Env) => Db.of(env.MAILBOX);
@@ -32,7 +32,7 @@ const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk"
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
-const DEFAULT_BLOCKED_EXT = "exe,bat,cmd,scr,vbs,js,msi,ps1";
+const DEFAULT_ALLOWED_EXT = "pdf,txt,md,csv,json,xml,png,jpg,jpeg,gif,webp,svg,doc,docx,xls,xlsx,ppt,pptx,zip,ics";
 const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 // ---------------------------------------------------------------- helpers
@@ -304,7 +304,7 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const from = flatten(parsed.from)[0] ?? { address: message.from, name: "" };
   const fromAddr = from.address.toLowerCase();
   const auth = authResults(parsed);
-  const trusted = auth.dmarc === "pass" && matchesList(fromAddr, parseList(env.TRUSTED_SENDERS));
+  const trusted = auth.dmarc === "pass" && matchesList(fromAddr, parseList(env.ACCESS_EMAILS));
   // A pairing approval is consumed here: not stored, not forwarded.
   if (trusted && (await approvePairing(env, fromAddr, parsed))) return;
   // So is the reply to a `cfmail setup-check` test mail: it's setup traffic, not mail for the agent.
@@ -397,7 +397,7 @@ interface SendBody {
   html?: string;
   reply_to_id?: string; // our message id to reply to
   reply_all?: boolean;
-  from?: string; // another address on FROM_ADDRESS's domain, e.g. research@ or claude+signup@
+  from?: string; // another address on AGENT_EMAIL's domain, e.g. research@ or claude+signup@
   forward_id?: string; // our message id to forward
   include_attachments?: boolean; // forward only, default true
   attachments?: AttachmentIn[];
@@ -436,27 +436,45 @@ const ATEXT = "[a-z0-9!#$%&'*/=?^_`{|}~+-]";
 const LOCAL_RE = new RegExp(`^${ATEXT}+(\\.${ATEXT}+)*$`); // dot-atom local part (RFC 5322)
 
 /**
- * `addr` lowercased if it is a plain address on FROM_ADDRESS's domain, else null. Any such address can
+ * `addr` lowercased if it is a plain address on AGENT_EMAIL's domain, else null. Any such address can
  * send: an Email Routing catch-all delivers every address on the domain to this Worker.
  */
 function ownAddress(env: Env, addr: unknown): string | null {
   if (typeof addr !== "string") return null;
   const parts = addr.trim().toLowerCase().split("@");
-  const domain = setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  const domain = setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
   const ok = parts.length === 2 && domain && parts[1] === domain && parts[0].length <= 64 && LOCAL_RE.test(parts[0]);
   return ok ? parts.join("@") : null;
 }
 
-/** Adds `delivered_to` when mail went to an address other than FROM_ADDRESS (lists drop envelope_to). */
-function withDelivered(env: Env, r: Row): Row {
-  const to = r.envelope_to;
-  return to && to !== setting(env.FROM_ADDRESS).toLowerCase() ? { ...r, delivered_to: to } : r;
+/** Display name for outbound mail: FROM_NAME if set, else capitalized local-part of AGENT_EMAIL. */
+function fromName(env: Env): string {
+  const name = setting(env.FROM_NAME);
+  if (name) return name;
+  const local = setting(env.AGENT_EMAIL).split("@")[0]?.split("+")[0] ?? "";
+  return local ? local[0].toUpperCase() + local.slice(1) : "Agent";
 }
 
-function sendLimit(env: Env): number {
+/** Adds `delivered_to` when mail went to an address other than AGENT_EMAIL (lists drop envelope_to). */
+function withDelivered(env: Env, r: Row): Row {
+  const to = r.envelope_to;
+  return to && to !== setting(env.AGENT_EMAIL).toLowerCase() ? { ...r, delivered_to: to } : r;
+}
+
+/** Optional rolling 24h recipient limit. Unset / 0 / "none" / "unlimited" = null (no limit). */
+function sendLimit(env: Env): number | null {
   const raw = (env.DAILY_SEND_LIMIT ?? "").trim();
+  if (!raw || /^(none|unlimited|-)$/i.test(raw)) return null;
   const n = Number(raw);
-  return raw && Number.isFinite(n) && n >= 0 ? Math.floor(n) : 50;
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+/** Allowed attachment extensions: null = all ("*"), [] = none ("none"), else allowlist. */
+function allowedAttachmentExt(env: Env): string[] | null {
+  const v = (env.ALLOWED_ATTACHMENT_EXT ?? "").trim();
+  if (/^\*$/.test(v)) return null;
+  if (/^none$/i.test(v)) return [];
+  return parseList(setting(v) || DEFAULT_ALLOWED_EXT).map((e) => e.replace(/^\./, ""));
 }
 
 const MAX_RECIPIENTS = 50; // Cloudflare Email Sending per-message limit
@@ -480,7 +498,7 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
-/** Check count, total size, names and blocked extensions. Throws HttpError. */
+/** Check count, total size, names and allowed extensions. Throws HttpError. */
 function checkAttachments(env: Env, atts: OutAttachment[], tooLargeCode = "ATTACHMENTS_TOO_LARGE"): void {
   if (atts.length > MAX_ATTACHMENTS) {
     throw new HttpError(400, `too many attachments (${atts.length} > ${MAX_ATTACHMENTS})`, "TOO_MANY_ATTACHMENTS");
@@ -490,13 +508,17 @@ function checkAttachments(env: Env, atts: OutAttachment[], tooLargeCode = "ATTAC
     const hint = tooLargeCode === "FORWARD_TOO_LARGE" ? "; retry with include_attachments=false" : "";
     throw new HttpError(413, `attachments total ${total} bytes > ${MAX_ATTACH_BYTES}${hint}`, tooLargeCode);
   }
-  const blocked = parseList(env.BLOCKED_ATTACHMENT_EXT ?? DEFAULT_BLOCKED_EXT).map((e) => e.replace(/^\./, ""));
+  const allowed = allowedAttachmentExt(env);
   for (const a of atts) {
     if (!a.filename || a.filename.length > 200 || /[\/\\]/.test(a.filename) || /[\x00-\x1f]/.test(a.filename)) {
       throw new HttpError(400, `bad attachment filename ${JSON.stringify(a.filename)}`, "BAD_ATTACHMENT");
     }
-    if (blocked.includes(extOf(a.filename))) {
-      throw new HttpError(400, `attachment type .${extOf(a.filename)} is blocked`, "ATTACHMENT_TYPE_BLOCKED");
+    if (allowed !== null) {
+      const ext = extOf(a.filename);
+      if (!ext || !allowed.includes(ext)) {
+        const label = ext ? `.${ext}` : "(no extension)";
+        throw new HttpError(400, `attachment type ${label} is not allowed`, "ATTACHMENT_TYPE_BLOCKED");
+      }
     }
   }
 }
@@ -594,8 +616,8 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   let threadId: string | null = null;
   let forwardedFrom: string | null = null;
   const headers: Record<string, string> = {};
-  const fromAddress = setting(env.FROM_ADDRESS);
-  if (!fromAddress.includes("@")) throw new HttpError(500, "FROM_ADDRESS is not set on the Worker", "NOT_CONFIGURED");
+  const fromAddress = setting(env.AGENT_EMAIL);
+  if (!fromAddress.includes("@")) throw new HttpError(500, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
   let self = fromAddress.toLowerCase();
   if (body.from !== undefined && body.from !== null && body.from !== "") {
     const own = ownAddress(env, body.from);
@@ -689,21 +711,16 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   const now = new Date().toISOString();
   const since = new Date(Date.now() - 86_400_000).toISOString();
   const limit = sendLimit(env);
+  const displayName = fromName(env);
   const storedText = text ?? htmlToText(html ?? "");
   const attMeta = attachments.map((a) => ({ filename: a.filename, mime: a.type, size: a.content.byteLength }));
-  const reserved = await db(env).all(
-    `INSERT INTO messages (id, direction, in_reply_to, refs, thread_id, from_addr, from_name, to_addrs, cc_addrs,
-      subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count, attachments,
-      forwarded_from)
-     SELECT ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?
-     WHERE (SELECT COALESCE(SUM(recipient_count), 0) FROM messages WHERE direction = 'out' AND created_at > ?) + ? <= ?
-     RETURNING id`,
+  const rowArgs = [
     id,
     normMsgId(headers["In-Reply-To"]),
     parseRefs(headers["References"]).join(" ") || null,
     threadId ?? id,
     self,
-    env.FROM_NAME || null,
+    displayName,
     JSON.stringify(to),
     JSON.stringify(cc),
     subject,
@@ -715,10 +732,29 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
     recipients,
     JSON.stringify(attMeta),
     forwardedFrom,
-    since,
-    recipients,
-    limit,
-  );
+  ];
+  const reserved =
+    limit !== null
+      ? await db(env).all(
+          `INSERT INTO messages (id, direction, in_reply_to, refs, thread_id, from_addr, from_name, to_addrs, cc_addrs,
+            subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count, attachments,
+            forwarded_from)
+           SELECT ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?
+           WHERE (SELECT COALESCE(SUM(recipient_count), 0) FROM messages WHERE direction = 'out' AND created_at > ?) + ? <= ?
+           RETURNING id`,
+          ...rowArgs,
+          since,
+          recipients,
+          limit,
+        )
+      : await db(env).all(
+          `INSERT INTO messages (id, direction, in_reply_to, refs, thread_id, from_addr, from_name, to_addrs, cc_addrs,
+            subject, text_body, has_html, snippet, date, created_at, is_read, trusted, recipient_count, attachments,
+            forwarded_from)
+           VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)
+           RETURNING id`,
+          ...rowArgs,
+        );
   if (!reserved.length) {
     throw new HttpError(429, `daily send limit (${limit} recipients / 24h) would be exceeded`, "DAILY_LIMIT");
   }
@@ -726,7 +762,7 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   let result: EmailSendResult;
   try {
     result = await env.EMAIL.send({
-      from: { email: self, name: env.FROM_NAME || "Claude" },
+      from: { email: self, name: displayName },
       to,
       ...(cc.length ? { cc } : {}),
       subject,
@@ -896,7 +932,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 
   if (path === "/api/status" && method === "GET") {
     const since = new Date(Date.now() - 86_400_000).toISOString();
-    const [msgRows, draftRows] = await db(env).batch([
+    const [msgRows, draftRows] = await db(env).batch(
       [
         `SELECT
           SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
@@ -905,14 +941,14 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
           SUM(direction = 'out' AND deleted_at IS NULL) AS sent,
           SUM(CASE WHEN direction = 'out' AND created_at > ? THEN recipient_count ELSE 0 END) AS recipients_24h
          FROM messages`,
-        [since],
+        since,
       ],
-      [`SELECT COUNT(*) AS n FROM drafts`, []],
-    ]);
+      [`SELECT COUNT(*) AS n FROM drafts`],
+    );
     const s = msgRows[0] as Row | undefined;
     const draftRow = draftRows[0] as { n: number } | undefined;
     return json({
-      address: setting(env.FROM_ADDRESS),
+      address: setting(env.AGENT_EMAIL),
       api_version: API_VERSION,
       features: FEATURES,
       cli_version: (await bundleVersions()).cli,
@@ -923,7 +959,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       drafts: draftRow?.n ?? 0,
       recipients_24h: s?.recipients_24h ?? 0,
       daily_send_limit: sendLimit(env),
-      trusted_senders: parseList(env.TRUSTED_SENDERS),
+      access_emails: parseList(env.ACCESS_EMAILS),
       allowed_recipients: allowedRecipients(env) ?? [],
       ...(allowedRecipients(env)?.length === 0 ? { sending_disabled: true } : {}),
       auth: who.kind === "admin" ? { kind: "admin" } : { kind: "device", device_id: who.id, device_name: who.name },
@@ -1115,7 +1151,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 //
 // Bearer tokens are either the optional admin token (API_TOKEN) or a per-device token. Devices are
 // created by `cfmail login`: the CLI starts a pairing, the user emails its code from a trusted address
-// (DMARC pass + TRUSTED_SENDERS, the same check that marks mail trusted), and the CLI's next poll
+// (DMARC pass + ACCESS_EMAILS, the same check that marks mail trusted), and the CLI's next poll
 // receives a fresh device token. Only token hashes are stored.
 
 type Caller = { kind: "admin" } | { kind: "device"; id: string; name: string };
@@ -1151,7 +1187,7 @@ function deviceName(v: unknown): string {
 }
 
 function pairingAvailable(env: Env): boolean {
-  return parseList(env.TRUSTED_SENDERS).length > 0 && setting(env.FROM_ADDRESS).includes("@");
+  return parseList(env.ACCESS_EMAILS).length > 0 && setting(env.AGENT_EMAIL).includes("@");
 }
 
 async function authenticate(req: Request, env: Env): Promise<Caller | Response> {
@@ -1196,7 +1232,7 @@ async function createDevice(env: Env, name: string, approvedBy: string) {
 /**
  * Mail the owner that a machine logged in, so a login they didn't make (say, a code they were tricked into
  * emailing) doesn't go unnoticed. Goes to the address that approved it, else the first full address in
- * TRUSTED_SENDERS. Sent straight through Email Sending, not sendMessage: a full send quota or an
+ * ACCESS_EMAILS. Sent straight through Email Sending, not sendMessage: a full send quota or an
  * ALLOWED_RECIPIENTS list that leaves the owner out must not silence it, and it isn't the agent's mail
  * (no Sent row). ALLOWED_RECIPIENTS=none still stops it: that turns all sending off. Logins are
  * already rate-limited (pairing) or need the admin token, so the notices need no cap of their own.
@@ -1204,15 +1240,15 @@ async function createDevice(env: Env, name: string, approvedBy: string) {
  */
 async function notifyNewDevice(env: Env, d: { id: string; name: string; approvedBy: string; ip?: string | null }) {
   try {
-    const own = "@" + setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
-    const to = [d.approvedBy.toLowerCase(), ...parseList(env.TRUSTED_SENDERS)]
+    const own = "@" + setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
+    const to = [d.approvedBy.toLowerCase(), ...parseList(env.ACCESS_EMAILS)]
       .find((a) => a.includes("@") && !a.startsWith("@") && !a.endsWith(own));
     if (!to || allowedRecipients(env)?.length === 0) return;
     const how = d.approvedBy === "admin-token" ? "the admin token (API_TOKEN)" : `an email from ${d.approvedBy}`;
     await env.EMAIL.send({
-      from: { email: setting(env.FROM_ADDRESS), name: env.FROM_NAME || "Claude" },
+      from: { email: setting(env.AGENT_EMAIL), name: fromName(env) },
       to: [to],
-      subject: `New machine logged in to ${setting(env.FROM_ADDRESS)}`,
+      subject: `New machine logged in to ${setting(env.AGENT_EMAIL)}`,
       text:
         `A machine just logged in to your agent's mailbox.\n\n` +
         `  Name:        ${d.name} (the machine picks its own name)\n` +
@@ -1258,13 +1294,13 @@ function clientKey(req: Request): string {
 
 /** POST /pair/start {name}: unauthenticated. Returns the code to email and a secret to poll with. */
 async function pairStart(req: Request, env: Env): Promise<Response> {
-  if (!setting(env.FROM_ADDRESS).includes("@")) {
-    throw new HttpError(409, "email login needs the Worker's FROM_ADDRESS secret to be set", "NOT_CONFIGURED");
+  if (!setting(env.AGENT_EMAIL).includes("@")) {
+    throw new HttpError(409, "email login needs the Worker's AGENT_EMAIL secret to be set", "NOT_CONFIGURED");
   }
   if (!pairingAvailable(env)) {
     throw new HttpError(
       409,
-      "email login is off because TRUSTED_SENDERS is not set; set it to your own address, or use cfmail login --token with the Worker's API_TOKEN",
+      "email login is off because ACCESS_EMAILS is not set; set it to your own address, or use cfmail login --token with the Worker's API_TOKEN",
       "PAIRING_UNAVAILABLE",
     );
   }
@@ -1300,7 +1336,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
     return json({
       code: showCode(code),
       poll_secret: secret,
-      address: setting(env.FROM_ADDRESS),
+      address: setting(env.AGENT_EMAIL),
       device_name: name,
       expires_at: expires,
       interval_ms: PAIR_POLL_MS,
@@ -1388,7 +1424,7 @@ async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Pro
       device_name: claimed.device_name,
       token,
       approved_by: claimed.approved_by,
-      address: setting(env.FROM_ADDRESS),
+      address: setting(env.AGENT_EMAIL),
     });
   }
   return null;
@@ -1416,7 +1452,7 @@ async function approvePairing(env: Env, fromAddr: string, parsed: Email): Promis
     const a = flatten(addressParser(h.value));
     if (a.length !== 1 || a[0].address.toLowerCase() !== froms[0].address.toLowerCase()) return false;
   }
-  const ownDomain = setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  const ownDomain = setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
   if (!ownDomain || fromAddr.trim().toLowerCase().split("@").pop() === ownDomain) return false;
   const code = (m[1] + m[2]).toUpperCase();
   const now = Date.now();
@@ -1440,7 +1476,7 @@ async function purgePairings(env: Env): Promise<void> {
 // ---------------------------------------------------------------- setup check
 //
 // `cfmail setup-check` proves both dashboard steps in a minute: the Worker mails one of your trusted
-// addresses (outbound: Email Sending onboarded for FROM_ADDRESS's domain), you reply, and the reply
+// addresses (outbound: Email Sending onboarded for AGENT_EMAIL's domain), you reply, and the reply
 // arriving here proves inbound (Email Routing sends mail to this Worker) and whether it passes the
 // trust check. It's an authenticated API call, not a button on the public setup page: a stranger
 // can't make the Worker send anything, and even a logged-in machine can only mail an address that is
@@ -1455,14 +1491,14 @@ const CHECK_SUBJECT = /setup check ([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\b/i;
 
 /**
  * Who gets the test mail: `requested`, or by default the address that approved this machine, else the
- * first full address in TRUSTED_SENDERS. Either way it must be a full TRUSTED_SENDERS address or the
+ * first full address in ACCESS_EMAILS. Either way it must be a full ACCESS_EMAILS address or the
  * (still trusted) address that approved this machine, and never on our own domain (that would only mail
  * ourselves).
  */
 async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): Promise<string> {
-  const trusted = parseList(env.TRUSTED_SENDERS);
+  const trusted = parseList(env.ACCESS_EMAILS);
   const exact = trusted.filter((e) => !e.startsWith("@"));
-  const ownDomain = "@" + setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  const ownDomain = "@" + setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
   let approvedBy: string | null = null;
   if (who.kind === "device") {
     const d = await db(env).first<{ approved_by: string }>(`SELECT approved_by FROM devices WHERE id = ?`, who.id);
@@ -1475,7 +1511,7 @@ async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): P
     if (ok(a)) return a;
     throw new HttpError(
       400,
-      "the test mail only goes to one of your own addresses: a full address listed in TRUSTED_SENDERS, or the address that approved this machine",
+      "the test mail only goes to one of your own addresses: a full address listed in ACCESS_EMAILS, or the address that approved this machine",
       "SETUP_CHECK_RECIPIENT",
     );
   }
@@ -1483,7 +1519,7 @@ async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): P
   if (pick) return pick;
   throw new HttpError(
     409,
-    "no address to send the test mail to: add your own full address to TRUSTED_SENDERS (a @domain entry alone doesn't name one)",
+    "no address to send the test mail to: add your own full address to ACCESS_EMAILS (a @domain entry alone doesn't name one)",
     "SETUP_CHECK_RECIPIENT",
   );
 }
@@ -1493,7 +1529,7 @@ function setupCheckView(env: Env, r: Row): Row {
   return {
     id: r.id,
     to: r.to_addr,
-    from: setting(env.FROM_ADDRESS),
+    from: setting(env.AGENT_EMAIL),
     status: r.replied_at ? "replied" : r.expires_at <= now ? "expired" : "waiting",
     created_at: r.created_at,
     expires_at: r.expires_at,
@@ -1514,7 +1550,7 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
     return json(setupCheckView(env, r));
   }
   if (req.method !== "POST" || id) throw new HttpError(404, `no route ${req.method} ${new URL(req.url).pathname}`);
-  if (!setting(env.FROM_ADDRESS).includes("@")) throw new HttpError(409, "FROM_ADDRESS is not set on the Worker", "NOT_CONFIGURED");
+  if (!setting(env.AGENT_EMAIL).includes("@")) throw new HttpError(409, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
   const body = await jsonObject(req);
   const to = await setupCheckRecipient(env, who, body.to);
 
@@ -1595,7 +1631,7 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
  * Records the reply to a pending setup check and returns true: the reply is consumed.
  */
 async function answerSetupCheck(env: Env, fromAddr: string, parsed: Email, dmarc: string, trusted: boolean): Promise<boolean> {
-  if (!matchesList(fromAddr, parseList(env.TRUSTED_SENDERS))) return false;
+  if (!matchesList(fromAddr, parseList(env.ACCESS_EMAILS))) return false;
   const m = (parsed.subject ?? "").match(CHECK_SUBJECT);
   // In-Reply-To alone counts only for mail that passed the trust check; anything else must carry the code.
   const inReplyTo = trusted ? normMsgId(parsed.inReplyTo) : null;
@@ -1850,14 +1886,14 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
       const secrets = `<a href="${DASHBOARD.workers}" target="_blank" rel="noopener">Workers &amp; Pages ↗</a> → this Worker → <b>Settings → Variables and Secrets</b>`;
       const page = setupPage(url.origin, [
         {
-          label: "A way to log in",
+          label: "Access emails (login)",
           ok: pairingAvailable(env) || tokenUsable(env),
-          fix: `<code>cfmail login</code> pairs a machine when you email the agent's <code>FROM_ADDRESS</code> a code from one of your <code>TRUSTED_SENDERS</code>, so set both (<code>TRUSTED_SENDERS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>. Secrets: ${secrets}.`,
+          fix: `<code>cfmail login</code> pairs a machine when you email the agent's <code>AGENT_EMAIL</code> a code from one of your <code>ACCESS_EMAILS</code>, so set both (<code>ACCESS_EMAILS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>. Secrets: ${secrets}.`,
         },
         {
-          label: "From address",
-          ok: setting(env.FROM_ADDRESS).includes("@") && !/@(agent\.)?example\.com$/i.test(setting(env.FROM_ADDRESS)),
-          fix: `Set the <code>FROM_ADDRESS</code> secret, for example <code>claude@agent.yourdomain.com</code>: ${secrets}.`,
+          label: "Agent email",
+          ok: setting(env.AGENT_EMAIL).includes("@") && !/@(agent\.)?example\.com$/i.test(setting(env.AGENT_EMAIL)),
+          fix: `Set the <code>AGENT_EMAIL</code> secret, for example <code>claude@agent.yourdomain.com</code>: ${secrets}.`,
         },
       ]);
       return text(page, "text/html");

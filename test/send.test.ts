@@ -45,27 +45,28 @@ describe("send: attachments", () => {
       to: "a@example.net",
       subject: "files",
       text: "see attached",
-      attachments: [{ filename: "notes.txt", type: "text/plain", content_b64: b64("hello file") }, { filename: "blob.bin", content_b64: b64("xyz") }],
+      attachments: [{ filename: "notes.txt", type: "text/plain", content_b64: b64("hello file") }, { filename: "data.zip", content_b64: b64("xyz") }],
     });
     expect(r.__status).toBe(200);
     expect(r.attachments).toBe(2);
     const att = sent[0].attachments;
     expect(att.map((a: any) => [a.disposition, a.filename, a.type])).toEqual([
       ["attachment", "notes.txt", "text/plain"],
-      ["attachment", "blob.bin", "application/octet-stream"],
+      ["attachment", "data.zip", "application/octet-stream"],
     ]);
     expect(new TextDecoder().decode(att[0].content)).toBe("hello file");
     expect(JSON.parse((await row(env, r.id)).attachments)).toEqual([
       { filename: "notes.txt", mime: "text/plain", size: 10 },
-      { filename: "blob.bin", mime: "application/octet-stream", size: 3 },
+      { filename: "data.zip", mime: "application/octet-stream", size: 3 },
     ]);
     expect(new TextDecoder().decode(await (await api(env, "GET", `/api/messages/${r.id}/attachments/0`)).arrayBuffer())).toBe("hello file");
   });
 
   const bad: [string, any, number, string][] = [
     ["too many", Array.from({ length: 33 }, (_, i) => ({ filename: `f${i}.txt`, content_b64: b64("x") })), 400, "TOO_MANY_ATTACHMENTS"],
-    ["too large", [{ filename: "big.bin", content_b64: "A".repeat(Math.ceil((19 * 1024 * 1024 * 4) / 3)) }], 413, "ATTACHMENTS_TOO_LARGE"],
-    ["blocked type", [{ filename: "run.EXE", content_b64: b64("MZ") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
+    ["too large", [{ filename: "big.pdf", content_b64: "A".repeat(Math.ceil((19 * 1024 * 1024 * 4) / 3)) }], 413, "ATTACHMENTS_TOO_LARGE"],
+    ["disallowed type", [{ filename: "run.EXE", content_b64: b64("MZ") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
+    ["no extension", [{ filename: "README", content_b64: b64("hi") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
     ["path in filename", [{ filename: "../etc/passwd", content_b64: b64("x") }], 400, "BAD_ATTACHMENT"],
     ["no content", [{ filename: "a.txt" }], 400, "BAD_ATTACHMENT"],
     ["broken base64", [{ filename: "a.txt", content_b64: "abcde" }], 400, "BAD_ATTACHMENT"],
@@ -80,12 +81,30 @@ describe("send: attachments", () => {
     });
   }
 
-  it("BLOCKED_ATTACHMENT_EXT can be emptied", async () => {
-    const { env } = makeEnv({ BLOCKED_ATTACHMENT_EXT: "" });
-    const r = await apiJson(env, "POST", "/api/send", {
+  it("ALLOWED_ATTACHMENT_EXT supports custom list, '*', and 'none'", async () => {
+    const any = makeEnv({ ALLOWED_ATTACHMENT_EXT: "*" }).env;
+    const okAny = await apiJson(any, "POST", "/api/send", {
       to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "tool.exe", content_b64: b64("MZ") }],
     });
-    expect(r.__status).toBe(200);
+    expect(okAny.__status).toBe(200);
+
+    const onlyPdf = makeEnv({ ALLOWED_ATTACHMENT_EXT: "pdf" }).env;
+    const badTxt = await apiJson(onlyPdf, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "notes.txt", content_b64: b64("hi") }],
+    });
+    expect([badTxt.__status, badTxt.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+
+    const none = makeEnv({ ALLOWED_ATTACHMENT_EXT: "none" }).env;
+    const badPdf = await apiJson(none, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "doc.pdf", content_b64: b64("%PDF") }],
+    });
+    expect([badPdf.__status, badPdf.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+
+    const dash = makeEnv({ ALLOWED_ATTACHMENT_EXT: "-" }).env;
+    const okDash = await apiJson(dash, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "doc.pdf", content_b64: b64("%PDF") }],
+    });
+    expect(okDash.__status).toBe(200);
   });
 });
 

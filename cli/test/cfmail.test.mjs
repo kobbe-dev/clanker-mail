@@ -74,8 +74,8 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
     const byId = (id) => messages.find((m) => m.id === id);
     if (url.pathname === "/api/status") {
       return send(200, {
-        address: SELF, unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: 50,
-        trusted_senders: [], allowed_recipients: [], ...(features ? { api_version: 2, features } : {}),
+        address: SELF, unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
+        access_emails: [], allowed_recipients: [], ...(features ? { api_version: 2, features } : {}),
       });
     }
     if (url.pathname === "/api/messages" && req.method === "GET") {
@@ -1200,11 +1200,11 @@ test("login: an expired code exits 3 and writes nothing", () =>
 
 test("login: email login turned off is explained", () =>
   withAuthWorker({
-    "POST /pair/start": [409, { error: "email login is off because TRUSTED_SENDERS is not set", code: "PAIRING_UNAVAILABLE" }],
+    "POST /pair/start": [409, { error: "email login is off because ACCESS_EMAILS is not set", code: "PAIRING_UNAVAILABLE" }],
   }, async ({ w, go }) => {
     const { err, code } = await go(["login", "--url", w.url]);
     assert.equal(code, 1);
-    assert.match(err, /TRUSTED_SENDERS is not set \[PAIRING_UNAVAILABLE\]/);
+    assert.match(err, /ACCESS_EMAILS is not set \[PAIRING_UNAVAILABLE\]/);
   }));
 
 test("login --token-stdin exchanges the admin token for a device token, without email", () =>

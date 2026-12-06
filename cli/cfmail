@@ -1638,7 +1638,7 @@ async function login(opts) {
   const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve cfmail login for "${name}".`)}`;
   const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
   console.log(`To approve this machine ("${name}"), send an email`);
-  console.log(`  from:     one of your trusted addresses (TRUSTED_SENDERS)`);
+  console.log(`  from:     one of your access emails (ACCESS_EMAILS)`);
   console.log(`  to:       ${bold(address)}`);
   console.log(`  subject:  ${bold(code)}   (just the code, not a reply)`);
   console.log(dim(`  or open:  ${mailto}`));
@@ -1750,7 +1750,7 @@ function sendingFix(e, domain, to) {
     case "RECIPIENT_NOT_ALLOWED":
       return ["ALLOWED_RECIPIENTS doesn't include that address; add it (or set it to anyone) to run the check."];
     case "SETUP_CHECK_RECIPIENT":
-      return [`Pass --to with a full address from TRUSTED_SENDERS, or add your own address to TRUSTED_SENDERS (${l.workers ?? "the Worker's settings"}).`];
+      return [`Pass --to with a full address from ACCESS_EMAILS, or add your own address to ACCESS_EMAILS (${l.workers ?? "the Worker's settings"}).`];
     default:
       return [];
   }
@@ -2228,7 +2228,7 @@ When you build static assets (e.g. \`dist/\`), serve them directly with \`cfmail
 
 Note: \`POST\` and \`PATCH\` requests to \`/api/*\` must include \`content-type: application/json\`.
 
-- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, drafts, recipients_24h, daily_send_limit, trusted_senders, allowed_recipients, sending_disabled, api_version, features, auth }\`
+- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, drafts, recipients_24h, daily_send_limit, access_emails, allowed_recipients, sending_disabled, api_version, features, auth }\`
 - \`GET /api/messages\` — query params: \`folder=inbox|sent|archived|trash|all\`, \`unread=1\`, \`trusted=1\`, \`has_attachment=1\`, \`q=\`, \`from=\`, \`to=\`, \`subject=\`, \`since=\`, \`cursor=\`, \`limit=\`, \`wait_ms=\` (up to 60000; long-polls until a matching message arrives). Returns \`{ messages, next_cursor? }\`.
 - \`GET /api/messages/:id[?peek=1]\` — full message (marks read unless \`peek=1\`).
 - \`PATCH /api/messages/:id\` — \`{ is_read?, archived?, deleted? }\`.
@@ -2249,7 +2249,7 @@ Note: \`POST\` and \`PATCH\` requests to \`/api/*\` must include \`content-type:
 ## Security tips
 
 - **Always render email HTML in a sandboxed iframe with a strict CSP:** fetch \`/api/messages/:id/html\`, strip \`<meta>\` / \`<link>\` tags (preventing \`http-equiv="refresh"\` navigation and remote stylesheets), prepend \`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none';">\`, and set \`<iframe sandbox="" referrerpolicy="no-referrer" srcdoc="...">\`. Never inject email HTML into the page DOM — an untrusted email could otherwise call \`/api/*\`.
-- **Show trust state:** messages with \`trusted: false\` came from outside \`TRUSTED_SENDERS\` or failed DMARC.
+- **Show trust state:** messages with \`trusted: false\` came from outside \`ACCESS_EMAILS\` or failed DMARC.
 `;
 
 const BUILTIN_UI_HTML = `<!doctype html>
@@ -2416,6 +2416,8 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
   font-size: 11.5px; color: var(--fg3); display: flex; flex-direction: column; gap: 6px;
 }
 .addr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[hidden] { display: none !important; }
+.quota-box { display: flex; flex-direction: column; gap: 6px; }
 .quota-row { display: flex; justify-content: space-between; align-items: center; font-variant-numeric: tabular-nums; }
 .quota-bar { height: 3px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .quota-bar > i { display: block; height: 100%; width: 0%; background: var(--accent); border-radius: 99px; transition: width 260ms ease; }
@@ -2599,10 +2601,12 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
       <div class="addr" id="address">loading…</div>
-      <div class="quota-row" id="quotaRow" title="Worker DAILY_SEND_LIMIT (rolling 24h recipients; also in cfmail status)">
-        <span>Daily limit</span><span id="quotaText">0 / 50</span>
+      <div class="quota-box" id="quotaBox" hidden>
+        <div class="quota-row" id="quotaRow" title="Worker DAILY_SEND_LIMIT (rolling 24h recipients; also in cfmail status)">
+          <span>Daily limit</span><span id="quotaText">0 / 50</span>
+        </div>
+        <div class="quota-bar"><i id="quotaFill"></i></div>
       </div>
-      <div class="quota-bar"><i id="quotaFill"></i></div>
       <div class="foot-actions">
         <span title="Run cfmail ui --eject to customize"><code>--eject</code> to customize</span>
         <button type="button" id="themeBtn" title="Toggle light / dark">Theme</button>
@@ -2886,9 +2890,14 @@ async function loadStatus() {
   state.status = await api("GET", "/api/status");
   $("address").textContent = state.status.address || "";
   const used = state.status.recipients_24h ?? 0;
-  const limit = state.status.daily_send_limit ?? 50;
-  $("quotaText").textContent = used + " / " + limit;
-  $("quotaFill").style.width = Math.min(100, limit ? Math.round((used / limit) * 100) : 0) + "%";
+  const limit = state.status.daily_send_limit;
+  if (limit != null) {
+    $("quotaBox").hidden = false;
+    $("quotaText").textContent = used + " / " + limit;
+    $("quotaFill").style.width = Math.min(100, limit ? Math.round((used / limit) * 100) : 0) + "%";
+  } else {
+    $("quotaBox").hidden = true;
+  }
   renderNav();
 }
 
@@ -3573,8 +3582,13 @@ async function main() {
       console.log(`${bold(s.address)}`);
       const draftsPart = s.drafts ? `   drafts: ${s.drafts}` : "";
       console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}${draftsPart}`);
-      console.log(`send quota: ${s.recipients_24h}/${s.daily_send_limit} recipients in last 24h`);
-      console.log(dim(`trusted senders: ${s.trusted_senders.join(", ") || "(none)"}`));
+      console.log(
+        s.daily_send_limit != null
+          ? `send quota: ${s.recipients_24h}/${s.daily_send_limit} recipients in last 24h`
+          : `sent (24h): ${s.recipients_24h} recipients (no daily limit)`,
+      );
+      const access = s.access_emails ?? s.trusted_senders ?? [];
+      console.log(dim(`access emails: ${access.join(", ") || "(none)"}`));
       console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
       if (s.auth?.kind === "device") console.log(dim(`this machine: device "${cleanLine(s.auth.device_name)}" (${s.auth.device_id})`));
       else if (s.auth?.kind === "admin") console.log(dim("this machine uses the admin token; `cfmail login` gives it its own revocable token"));

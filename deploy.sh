@@ -2,9 +2,9 @@
 # Set up and deploy from a clone. Safe to re-run: existing resources are reused, the token is kept.
 # Needs: `npx wrangler login` (or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID in env), and config.env
 # (copy config.example.env). Its values are uploaded as Worker secrets, so they never need to be
-# committed and later deploys (including a plain `npm run deploy`) keep them. FROM_NAME,
-# DAILY_SEND_LIMIT and BLOCKED_ATTACHMENT_EXT belong in wrangler.jsonc; set here, they last only
-# until the next deploy without this script.
+# committed and later deploys (including a plain `npm run deploy`) keep them. Optional settings
+# (FROM_NAME, ALLOWED_RECIPIENTS, DAILY_SEND_LIMIT, ALLOWED_ATTACHMENT_EXT, FORWARD_TO) can also
+# be set here and are uploaded as secrets so later deploys keep them.
 set -euo pipefail
 cd "$(dirname "$0")"
 W="npx wrangler"
@@ -34,28 +34,21 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # config.env -> JSON secrets file plus API_TOKEN, the optional admin token (CFMAIL_TOKEN or the CLI
-# config's, unless that is a device token; else the Worker's is kept; else a new one is generated),
-# and --var flags for the plain settings that older config.env files also carry.
+# config's, unless that is a device token; else the Worker's is kept; else a new one is generated).
 (umask 077; CFG="$cfg" HAS_TOKEN="$has_token" node -e '
   const fs = require("fs");
-  const SECRETS = ["FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"];
-  const VARS = ["FROM_NAME", "DAILY_SEND_LIMIT", "BLOCKED_ATTACHMENT_EXT"];
-  const out = {}, vars = [];
+  const SECRETS = ["AGENT_EMAIL", "ACCESS_EMAILS", "FROM_NAME", "ALLOWED_RECIPIENTS", "DAILY_SEND_LIMIT", "ALLOWED_ATTACHMENT_EXT", "FORWARD_TO"];
+  const out = {};
   for (const [i, raw] of fs.readFileSync("config.env", "utf8").split("\n").entries()) {
     const line = raw.replace(/\r$/, "");
     if (/^\s*(#|$)/.test(line)) continue;
     const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
     if (!m) { console.error(`config.env:${i + 1}: cannot parse: ${line}`); process.exit(1); }
-    if (SECRETS.includes(m[1])) out[m[1]] = m[2];
-    else if (VARS.includes(m[1])) {
-      if (m[2]) vars.push(`${m[1]}:${m[2]}`);
-      if (m[2]) console.error(`config.env: ${m[1]} applies to this deploy only; set it in wrangler.jsonc to keep it`);
-    }
+    if (SECRETS.includes(m[1])) { if (m[2] !== "") out[m[1]] = m[2]; }
     else { console.error(`config.env:${i + 1}: unknown setting ${m[1]}`); process.exit(1); }
   }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(out.FROM_ADDRESS ?? "")) { console.error("config.env: FROM_ADDRESS must be set"); process.exit(1); }
-  for (const k of ["TRUSTED_SENDERS", "FORWARD_TO"]) if (!out[k]) out[k] = "none";
-  if (!out.ALLOWED_RECIPIENTS) out.ALLOWED_RECIPIENTS = "anyone";
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(out.AGENT_EMAIL ?? "")) { console.error("config.env: AGENT_EMAIL must be set"); process.exit(1); }
+  if (!out.ACCESS_EMAILS) out.ACCESS_EMAILS = "none";
   let token = process.env.CFMAIL_TOKEN;
   if (!token) try { token = JSON.parse(fs.readFileSync(process.env.CFG, "utf8")).token; } catch {}
   if (token && token.startsWith("cfm_")) token = undefined; // a device token (cfmail login), not the admin token
@@ -67,20 +60,17 @@ trap 'rm -rf "$tmp"' EXIT
   if (token) out.API_TOKEN = token;
   else if (!process.env.HAS_TOKEN) {
     out.API_TOKEN = require("crypto").randomBytes(32).toString("base64url");
-    fs.writeFileSync(process.argv[3], "1");
+    fs.writeFileSync(process.argv[2], "1");
   }
   fs.writeFileSync(process.argv[1], JSON.stringify(out));
-  fs.writeFileSync(process.argv[2], vars.map((v) => v + "\n").join(""));
-' "$tmp/secrets.json" "$tmp/vars" "$tmp/generated")
-vars=()
-while IFS= read -r v; do vars+=(--var "$v"); done < "$tmp/vars"
+' "$tmp/secrets.json" "$tmp/generated")
 
 # R2 (the mailbox database is a Durable Object, created by the deploy itself)
 if ! $W r2 bucket info agent-mail >/dev/null 2>&1; then
   $W r2 bucket create agent-mail </dev/null
 fi
 
-deploy_out=$($W deploy --secrets-file "$tmp/secrets.json" ${vars[@]+"${vars[@]}"} </dev/null 2>&1) || { echo "$deploy_out"; exit 1; }
+deploy_out=$($W deploy --secrets-file "$tmp/secrets.json" </dev/null 2>&1) || { echo "$deploy_out"; exit 1; }
 echo "$deploy_out" | grep -E 'workers\.dev|Version ID' || true
 url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' <<<"$deploy_out" | head -1 || true)
 if [ -z "$url" ]; then
@@ -146,9 +136,9 @@ echo "Install the CLI and skill (here or on any machine):  curl -fsSL $url/insta
 echo "Setup checklist:                                      $url"
 echo
 echo "Remaining manual steps (dashboard), unless already done; the setup checklist links to both pages:"
-echo "  1. Email Sending > Onboard Domain: FROM_ADDRESS's exact domain (a subdomain is onboarded on its own)"
+echo "  1. Email Sending > Onboard Domain: AGENT_EMAIL's exact domain (a subdomain is onboarded on its own)"
 echo "     https://dash.cloudflare.com/?to=/:account/email-service/sending"
 echo "  2. Email Routing > your zone: on the apex, Catch-all > Send to a Worker > agent-mail; on a subdomain,"
-echo "     add it under Settings > Subdomains, then a rule for FROM_ADDRESS > Send to a Worker > agent-mail"
+echo "     add it under Settings > Subdomains, then a rule for AGENT_EMAIL > Send to a Worker > agent-mail"
 echo "     https://dash.cloudflare.com/?to=/:account/email-service/routing"
 echo "Then check both: cfmail setup-check"
