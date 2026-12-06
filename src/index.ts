@@ -307,7 +307,7 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const trusted = auth.dmarc === "pass" && matchesList(fromAddr, parseList(env.ACCESS_EMAILS));
   // A pairing approval is consumed here: not stored, not forwarded.
   if (trusted && (await approvePairing(env, fromAddr, parsed))) return;
-  // So is the reply to a `cfmail setup-check` test mail: it's setup traffic, not mail for the agent.
+  // So is the reply to a `clanker-mail setup-check` test mail: it's setup traffic, not mail for the agent.
   if (await answerSetupCheck(env, fromAddr, parsed, auth.dmarc, trusted)) return;
 
   const inReplyTo = normMsgId(parsed.inReplyTo);
@@ -1150,21 +1150,21 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 // ---------------------------------------------------------------- auth: devices + email pairing
 //
 // Bearer tokens are either the optional admin token (API_TOKEN) or a per-device token. Devices are
-// created by `cfmail login`: the CLI starts a pairing, the user emails its code from a trusted address
+// created by `clanker-mail login`: the CLI starts a pairing, the user emails its code from a trusted address
 // (DMARC pass + ACCESS_EMAILS, the same check that marks mail trusted), and the CLI's next poll
 // receives a fresh device token. Only token hashes are stored.
 
 type Caller = { kind: "admin" } | { kind: "device"; id: string; name: string };
 
-const DEVICE_PREFIX = "cfm_";
+const DEVICE_PREFIX = "cm_";
 const PAIR_TTL_MS = 10 * 60_000;
 const PAIR_POLL_MS = 3000;
 const MAX_PENDING_PAIRINGS = 20;
 const MAX_PENDING_PER_IP = 3;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32: no 0/O, 1/I
-// The whole subject must be the code (optionally after "cfmail"), so a reply ("Re: CODE") or a forward
+// The whole subject must be the code (optionally after "clanker-mail"), so a reply ("Re: CODE") or a forward
 // of someone else's mail can't approve a pairing by accident.
-const CODE_SUBJECT = /^\s*(?:cfmail\s*:?\s*)?([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\s*$/i;
+const CODE_SUBJECT = /^\s*(?:clanker-mail\s*:?\s*)?([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\s*$/i;
 
 async function sha256Hex(s: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
@@ -1257,8 +1257,8 @@ async function notifyNewDevice(env: Env, d: { id: string; name: string; approved
         (d.ip && d.ip !== "unknown" ? `  Network:     ${d.ip}\n` : "") +
         `  Time:        ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC\n\n` +
         `If this was you, there's nothing to do. If not, cut it off from a machine you trust:\n\n` +
-        `  cfmail devices revoke ${d.id}\n\n` +
-        `and check what else is logged in with \`cfmail devices\`.`,
+        `  clanker-mail devices revoke ${d.id}\n\n` +
+        `and check what else is logged in with \`clanker-mail devices\`.`,
     });
   } catch (e) {
     console.error("new-device notice failed", e);
@@ -1300,7 +1300,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
   if (!pairingAvailable(env)) {
     throw new HttpError(
       409,
-      "email login is off because ACCESS_EMAILS is not set; set it to your own address, or use cfmail login --token with the Worker's API_TOKEN",
+      "email login is off because ACCESS_EMAILS is not set; set it to your own address, or use clanker-mail login --token with the Worker's API_TOKEN",
       "PAIRING_UNAVAILABLE",
     );
   }
@@ -1385,7 +1385,7 @@ async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext): Promise
     new Date().toISOString(),
   );
   if (!row) {
-    return json({ status: "expired", error: "this login expired or was already used; run cfmail login again", code: "PAIRING_EXPIRED" }, 410);
+    return json({ status: "expired", error: "this login expired or was already used; run clanker-mail login again", code: "PAIRING_EXPIRED" }, 410);
   }
   return json({ status: "pending", expires_at: row.expires_at });
 }
@@ -1475,7 +1475,7 @@ async function purgePairings(env: Env): Promise<void> {
 
 // ---------------------------------------------------------------- setup check
 //
-// `cfmail setup-check` proves both dashboard steps in a minute: the Worker mails one of your trusted
+// `clanker-mail setup-check` proves both dashboard steps in a minute: the Worker mails one of your trusted
 // addresses (outbound: Email Sending onboarded for AGENT_EMAIL's domain), you reply, and the reply
 // arriving here proves inbound (Email Routing sends mail to this Worker) and whether it passes the
 // trust check. It's an authenticated API call, not a button on the public setup page: a stranger
@@ -1486,7 +1486,7 @@ async function purgePairings(env: Env): Promise<void> {
 const SETUP_CHECK_TTL_MS = 30 * 60_000;
 const SETUP_CHECK_GAP_MS = 2 * 60_000;
 const SETUP_CHECK_DAILY = 10;
-// The reply keeps the code in its subject ("Re: agent-mail setup check ABCD-EFGH"); In-Reply-To also counts.
+// The reply keeps the code in its subject ("Re: clanker-mail setup check ABCD-EFGH"); In-Reply-To also counts.
 const CHECK_SUBJECT = /setup check ([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\b/i;
 
 /**
@@ -1602,9 +1602,9 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
   try {
     sent = await sendMessage(env, {
       to,
-      subject: `agent-mail setup check ${showCode(code)}`,
+      subject: `clanker-mail setup check ${showCode(code)}`,
       text:
-        `This is a test from your agent-mail Worker, started with \`cfmail setup-check\`${device}.\n\n` +
+        `This is a test from your clanker-mail Worker, started with \`clanker-mail setup-check\`${device}.\n\n` +
         `Reply to this email (any text will do) to confirm that mail reaches the Worker. The reply is used ` +
         `only for this check: it isn't put in the agent's inbox.\n\n` +
         `If you didn't start this, you can ignore it.`,
@@ -1876,9 +1876,9 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
     case "/install":
       return text(installScript(url.origin), "text/x-shellscript");
     case "/cli":
-      return text(CLI, "text/javascript", { "x-cfmail-cli": v.cli });
+      return text(CLI, "text/javascript", { "x-clanker-mail-cli": v.cli });
     case "/skill":
-      return text(SKILL, "text/markdown", { "x-cfmail-skill": v.skill });
+      return text(SKILL, "text/markdown", { "x-clanker-mail-skill": v.skill });
     case "/health":
       return text("ok\n", "text/plain");
     case "/": {
@@ -1888,7 +1888,7 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
         {
           label: "Access emails (login)",
           ok: pairingAvailable(env) || tokenUsable(env),
-          fix: `<code>cfmail login</code> pairs a machine when you email the agent's <code>AGENT_EMAIL</code> a code from one of your <code>ACCESS_EMAILS</code>, so set both (<code>ACCESS_EMAILS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>. Secrets: ${secrets}.`,
+          fix: `<code>clanker-mail login</code> pairs a machine when you email the agent's <code>AGENT_EMAIL</code> a code from one of your <code>ACCESS_EMAILS</code>, so set both (<code>ACCESS_EMAILS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>clanker-mail login --token</code>. Secrets: ${secrets}.`,
         },
         {
           label: "Agent email",
@@ -1924,8 +1924,8 @@ export default {
     // Lets the CLI notice that the Worker carries a different CLI or skill, and update itself
     // (on errors too, so a command the old CLI gets wrong still triggers the update).
     const v = await bundleVersions();
-    res.headers.set("x-cfmail-cli", v.cli);
-    res.headers.set("x-cfmail-skill", v.skill);
+    res.headers.set("x-clanker-mail-cli", v.cli);
+    res.headers.set("x-clanker-mail-skill", v.skill);
     return res;
   },
 

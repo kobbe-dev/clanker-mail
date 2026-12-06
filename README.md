@@ -1,21 +1,21 @@
-# agent-mail
+# clanker-mail
 
-Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `cfmail` CLI, a Claude Code skill, or a local web UI.
+Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, a Claude Code skill, or a local web UI.
 
 Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable Object + R2 for attachments).
 
-![cfmail local web UI in dark mode](docs/ui-dark.png)
+![clanker-mail local web UI in dark mode](docs/ui-dark.png)
 
 ---
 
 ## Quick Start
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/agent-mail)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail)
 
 **Or paste this into your AI agent to have it set things up with you:**
 
 ```text
-Help me set up https://github.com/tordrt/agent-mail so you can have your own email-address and inbox
+Help me set up https://github.com/tordrt/clanker-mail so you can have your own email-address and inbox
 ```
 
 ### 1. Deploy the Worker
@@ -27,7 +27,7 @@ Click **Deploy to Cloudflare** above, leave the Git repo and build/deploy comman
 | `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's email address. Use a subdomain to keep it separate from your main mail. |
 | `ACCESS_EMAILS` | `you@gmail.com` | Your own email(s) or `@yourdomain.com`. Used to approve logins by email and mark your mail as trusted. |
 
-When it finishes, open your Worker URL (`https://agent-mail.<subdomain>.workers.dev`) — it has a live checklist, direct links to the two dashboard steps below, and your exact install command.
+When it finishes, open your Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) — it has a live checklist, direct links to the two dashboard steps below, and your exact install command.
 
 ### 2. Enable Sending & Receiving in Cloudflare
 
@@ -35,23 +35,23 @@ Use `AGENT_EMAIL`'s **exact** domain (for `claude@agent.yourdomain.com`, that's 
 
 1. **Sending:** [Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending) → **Onboard Domain** → enter that domain. *(Sending to arbitrary recipients requires the Workers Paid plan; the Free plan only reaches verified addresses.)*
 2. **Receiving:** [Email Routing](https://dash.cloudflare.com/?to=/:account/email-service/routing) → select your domain:
-   - **Apex domain** (`claude@yourdomain.com`): **Routing Rules → Catch-all → Send to a Worker → `agent-mail`**.
-   - **Subdomain** (`claude@agent.yourdomain.com`): add it under **Settings → Subdomains**, turn on **Subaddressing** (for `+tag`s), then **Routing Rules → Create address** for `AGENT_EMAIL` → **Send to a Worker → `agent-mail`**.
+   - **Apex domain** (`claude@yourdomain.com`): **Routing Rules → Catch-all → Send to a Worker → `clanker-mail`**.
+   - **Subdomain** (`claude@agent.yourdomain.com`): add it under **Settings → Subdomains**, turn on **Subaddressing** (for `+tag`s), then **Routing Rules → Create address** for `AGENT_EMAIL` → **Send to a Worker → `clanker-mail`**.
 
 ### 3. Install the CLI & Skill Locally
 
 Needs Node 18+. Replace with your Worker's URL:
 
 ```bash
-curl -fsSL https://agent-mail.<subdomain>.workers.dev/install | sh
+curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 ```
 
-This installs `cfmail` to `~/.local/bin` and the Claude Code skill to `~/.claude/skills/email`, then runs `cfmail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
+This installs `clanker-mail` to `~/.local/bin` and the Claude Code skill to `~/.claude/skills/email`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
 
 Finally, verify everything works end-to-end:
 
 ```bash
-cfmail setup-check
+clanker-mail setup-check
 ```
 
 ---
@@ -61,37 +61,37 @@ cfmail setup-check
 ### CLI & Claude Code Skill
 
 ```bash
-cfmail inbox [--unread]                      # list inbox (● unread, ! untrusted)
-cfmail read <id> [--links] [--screenshot]    # read text, extract links, or render PNG
-cfmail wait --to claude+github@… --links     # block until a matching email lands
-cfmail send --to a@b.com --subject "Hi" --body "Hello"
-cfmail reply <id> --body "Sounds good"
-cfmail drafts / cfmail draft new ...         # shared with the web UI
-cfmail devices                               # list or revoke logged-in machines
+clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
+clanker-mail read <id> [--links] [--screenshot]    # read text, extract links, or render PNG
+clanker-mail wait --to claude+github@… --links     # block until a matching email lands
+clanker-mail send --to a@b.com --subject "Hi" --body "Hello"
+clanker-mail reply <id> --body "Sounds good"
+clanker-mail drafts / clanker-mail draft new ...         # shared with the web UI
+clanker-mail devices                               # list or revoke logged-in machines
 ```
 
-### Local Web UI (`cfmail ui`)
+### Local Web UI (`clanker-mail ui`)
 
-Run `cfmail ui` to open a local inbox on `http://127.0.0.1:4123`. It proxies `/api/*` using your existing CLI login (no tokens in the browser, no CORS setup) and includes:
+Run `clanker-mail ui` to open a local inbox on `http://127.0.0.1:4123`. It proxies `/api/*` using your existing CLI login (no tokens in the browser, no CORS setup) and includes:
 
 - Inbox, Sent, Drafts, Archive, Trash, and `⌘K` command palette
-- 1-click **Copy ref** buttons (`cfmail read <id>`, `cfmail thread <id>`) to hand an email straight to an agent
+- 1-click **Copy ref** buttons (`clanker-mail read <id>`, `clanker-mail thread <id>`) to hand an email straight to an agent
 - Sandboxed HTML email rendering with remote resources blocked
-- `cfmail ui --eject` to export a single-file `index.html` + `API.md` you (or an agent) can customize
+- `clanker-mail ui --eject` to export a single-file `index.html` + `API.md` you (or an agent) can customize
 
 ### Why It's Nice for Agents
 
-- **Instant `+tag` isolation:** sign up as `claude+stripe@agent.yourdomain.com`, then `cfmail wait --to claude+stripe@…` so parallel agents only see their own verification codes.
+- **Instant `+tag` isolation:** sign up as `claude+stripe@agent.yourdomain.com`, then `clanker-mail wait --to claude+stripe@…` so parallel agents only see their own verification codes.
 - **Prompt-injection guardrails:** inbound mail from outside `ACCESS_EMAILS` (or failing DMARC) is flagged `[untrusted]` and wrapped in randomized `<untrusted-email-XXXX>` tags so email bodies can't spoof instructions.
-- **Self-updating CLI:** the Worker bundles `cfmail` and `SKILL.md`. Update your Worker and every machine's CLI updates itself automatically on its next run.
-- **Email-approved logins:** every machine gets its own revocable device token (`cfmail devices revoke <id>`), and new logins send you an email alert.
+- **Self-updating CLI:** the Worker bundles `clanker-mail` and `SKILL.md`. Update your Worker and every machine's CLI updates itself automatically on its next run.
+- **Email-approved logins:** every machine gets its own revocable device token (`clanker-mail devices revoke <id>`), and new logins send you an email alert.
 
 ---
 
 <details>
 <summary><b>Optional Worker settings</b> (none required — sensible defaults built in)</summary>
 
-Add any of these in **Cloudflare Dashboard → Workers & Pages → `agent-mail` → Settings → Variables and Secrets**:
+Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail` → Settings → Variables and Secrets**:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -100,7 +100,7 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `agent-mail` 
 | `DAILY_SEND_LIMIT` | Unlimited | Optional rolling 24h cap on outbound recipients (e.g. `50`). |
 | `ALLOWED_ATTACHMENT_EXT` | `pdf,txt,md,csv,json,xml,png,jpg,jpeg,gif,webp,svg,doc,docx,xls,xlsx,ppt,pptx,zip,ics` | Comma-separated allowed outbound attachment extensions, `*` for all, or `none` to block attachments. |
 | `FORWARD_TO` | Off | Forward a copy of every inbound email to a verified Email Routing address. |
-| `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `cfmail login --token` / CI (`CFMAIL_URL` + `CFMAIL_TOKEN`). |
+| `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
 
 </details>
 
@@ -119,7 +119,7 @@ npx wrangler login
 
 ### Update
 
-- **Deploy button copy:** `git pull https://github.com/tordrt/agent-mail main && git push` (Workers Builds redeploys automatically).
+- **Deploy button copy:** `git pull https://github.com/tordrt/clanker-mail main && git push` (Workers Builds redeploys automatically).
 - **Clone:** `git pull && npm run deploy`
 
 ### Local dev & tests
@@ -130,7 +130,7 @@ npx wrangler dev --var API_TOKEN:devtoken-devtoken
 
 # Simulate an inbound email:
 curl -X POST 'localhost:8787/cdn-cgi/handler/email?from=you@example.org&to=claude@agent.example.com' --data-binary @test.eml
-CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken-devtoken cli/cfmail inbox
+CLANKER_MAIL_URL=http://localhost:8787 CLANKER_MAIL_TOKEN=devtoken-devtoken cli/clanker-mail inbox
 
 npm test                           # Worker (Miniflare DO + R2) and CLI tests
 npm run typecheck
@@ -143,7 +143,7 @@ npm run typecheck
 
 ```
 inbound:  sender → AGENT_EMAIL → Email Routing → Worker email() → Durable Object SQLite + R2 (.eml, html, attachments)
-outbound: cfmail → Worker /api/send (Bearer token) → env.EMAIL.send() → recipient
+outbound: clanker-mail → Worker /api/send (Bearer token) → env.EMAIL.send() → recipient
 ```
 
 All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or `API_TOKEN`).

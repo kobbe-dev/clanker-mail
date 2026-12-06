@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "agent-mail",
+  "name": "clanker-mail",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
@@ -16,7 +16,7 @@
   //   DAILY_SEND_LIMIT        max outbound recipients per rolling 24h (default: unlimited)
   //   ALLOWED_ATTACHMENT_EXT  comma-separated allowed extensions, "*" for all, "none" for none
   //   FORWARD_TO              forward a copy of every inbound mail to a verified Email Routing address
-  //   API_TOKEN               admin token (16+ chars) for headless `cfmail login --token`
+  //   API_TOKEN               admin token (16+ chars) for headless `clanker-mail login --token`
   "secrets": {
     "required": ["AGENT_EMAIL", "ACCESS_EMAILS"]
   },
@@ -27,7 +27,7 @@
 
   // The Worker serves the CLI, the skill and the installer (GET /cli, /skill, /install), so every
   // machine's CLI updates itself to match the deployed Worker.
-  "rules": [{ "type": "Text", "globs": ["**/cli/cfmail", "**/*.md", "**/*.sh"], "fallthrough": true }],
+  "rules": [{ "type": "Text", "globs": ["**/cli/clanker-mail", "**/*.md", "**/*.sh"], "fallthrough": true }],
 
   "send_email": [{ "name": "EMAIL" }],
 
@@ -39,5 +39,5 @@
   "durable_objects": { "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
 
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "agent-mail" }]
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "clanker-mail" }]
 }

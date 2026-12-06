@@ -20,10 +20,10 @@ describe("bundled CLI, skill and installer", () => {
     expect(cli.status).toBe(200);
     const body = await cli.text();
     expect(body).toBe(CLI);
-    expect(cli.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
+    expect(cli.headers.get("x-clanker-mail-cli")).toBe(await shortHash(CLI));
     const skill = await api(env, "GET", "/skill", undefined, null);
     expect(await skill.text()).toBe(SKILL);
-    expect(skill.headers.get("x-cfmail-skill")).toBe(await shortHash(SKILL));
+    expect(skill.headers.get("x-clanker-mail-skill")).toBe(await shortHash(SKILL));
   });
 
   it("serves an installer with this Worker's URL filled in", async () => {
@@ -31,25 +31,25 @@ describe("bundled CLI, skill and installer", () => {
     const sh = await res.text();
     expect(sh.startsWith("#!/bin/sh")).toBe(true);
     expect(sh).toContain('worker="https://worker.example"');
-    expect(sh).not.toContain("__CFMAIL_WORKER_URL__");
+    expect(sh).not.toContain("__CLANKER_MAIL_WORKER_URL__");
   });
 
   it("tags API responses with the bundled versions, and status reports cli_version", async () => {
     const res = await api(env, "GET", "/api/status");
-    expect(res.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
-    expect(res.headers.get("x-cfmail-skill")).toBe(await shortHash(SKILL));
+    expect(res.headers.get("x-clanker-mail-cli")).toBe(await shortHash(CLI));
+    expect(res.headers.get("x-clanker-mail-skill")).toBe(await shortHash(SKILL));
     expect((await res.json<any>()).cli_version).toBe(await shortHash(CLI));
   });
 
   it("does not tag 401s (nothing leaks before auth)", async () => {
     const res = await api(env, "GET", "/api/status", undefined, null);
-    expect(res.headers.get("x-cfmail-cli")).toBeNull();
+    expect(res.headers.get("x-clanker-mail-cli")).toBeNull();
   });
 
   it("tags authenticated error responses too, so an old CLI still updates", async () => {
     const res = await api(env, "GET", "/api/nope");
     expect(res.status).toBe(404);
-    expect(res.headers.get("x-cfmail-cli")).toBe(await shortHash(CLI));
+    expect(res.headers.get("x-clanker-mail-cli")).toBe(await shortHash(CLI));
   });
 });
 

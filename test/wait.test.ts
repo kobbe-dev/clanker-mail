@@ -10,7 +10,7 @@ async function clear(e: Env) {
   await db(e).batch(["DELETE FROM messages"], ["DELETE FROM pairings"], ["DELETE FROM devices"]);
 }
 
-/** The query `cfmail wait` sends, held open for `waitMs`. Resolves to [ms taken, ids]. */
+/** The query `clanker-mail wait` sends, held open for `waitMs`. Resolves to [ms taken, ids]. */
 async function waitList(e: Env, params: Record<string, string>, waitMs: number): Promise<[number, string[], number]> {
   const started = Date.now();
   const q = new URLSearchParams({ folder: "inbox", unread: "1", limit: "200", ...params, wait_ms: String(waitMs) });
@@ -117,7 +117,7 @@ describe("POST /pair/poll with wait_ms", () => {
     });
     const p = await poll;
     expect(p.status).toBe("approved");
-    expect(p.token).toMatch(/^cfm_/);
+    expect(p.token).toMatch(/^cm_/);
     expect(p.approved_by).toBe("boss@example.org");
     expect(Date.now() - started).toBeLessThan(5000);
     // Claimed exactly once.

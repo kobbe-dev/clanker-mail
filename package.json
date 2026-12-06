@@ -1,11 +1,11 @@
 {
-  "name": "agent-mail",
+  "name": "clanker-mail",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "An email address for agents: a Cloudflare Worker that receives and sends mail, plus the cfmail CLI and a Claude Code skill.",
+  "description": "An email address for agents: a Cloudflare Worker that receives and sends mail, plus the clanker-mail CLI and a Claude Code skill.",
   "cloudflare": {
-    "label": "agent-mail",
+    "label": "clanker-mail",
     "products": [
       "Workers",
       "Email Routing",
@@ -18,7 +18,7 @@
         "description": "The agent's email address, e.g. `claude@agent.yourdomain.com`. Its domain must be on Cloudflare; a subdomain keeps it separate from your main mail."
       },
       "ACCESS_EMAILS": {
-        "description": "Your email address(es) or `@yourdomain.com` (comma-separated). Used to approve `cfmail login` by email and mark your inbound mail as trusted."
+        "description": "Your email address(es) or `@yourdomain.com` (comma-separated). Used to approve `clanker-mail login` by email and mark your inbound mail as trusted."
       }
     }
   },

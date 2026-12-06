@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-// cfmail — CLI for Claude's Cloudflare email worker. Zero dependencies (Node 18+).
+// clanker-mail — CLI for Claude's Cloudflare email worker. Zero dependencies (Node 18+).
 //
 // Config (first found wins):
-//   env CFMAIL_URL + CFMAIL_TOKEN
-//   ~/.config/cfmail/config.json  {"url": "https://agent-mail.xxx.workers.dev", "token": "..."}
-// `cfmail login` writes the config: it pairs this machine by email (or exchanges the admin token)
-// and stores a per-device token that `cfmail devices revoke` can cut off on its own.
+//   env CLANKER_MAIL_URL + CLANKER_MAIL_TOKEN
+//   ~/.config/clanker-mail/config.json  {"url": "https://clanker-mail.xxx.workers.dev", "token": "..."}
+// `clanker-mail login` writes the config: it pairs this machine by email (or exchanges the admin token)
+// and stores a per-device token that `clanker-mail devices revoke` can cut off on its own.
 //
 // The Worker serves the CLI and skill it was deployed with. When an API response says the Worker
 // carries a different version, this file and the installed skill replace themselves with the Worker's
-// copy (see selfUpdate). Off inside a git checkout, or with CFMAIL_NO_UPDATE=1.
+// copy (see selfUpdate). Off inside a git checkout, or with CLANKER_MAIL_NO_UPDATE=1.
 
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -20,51 +20,51 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const HELP = `cfmail — Claude's email inbox
+const HELP = `clanker-mail — Claude's email inbox
 
 Reading
-  cfmail status                          Address, unread counts, send quota
-  cfmail inbox [-n N] [--unread] [--from X] [--to ADDR] [--in archive|trash|sent|all] [--before ID]
-  cfmail search WORDS [--from X] [--to ADDR] [--unread] [-n N] [--before ID]
+  clanker-mail status                          Address, unread counts, send quota
+  clanker-mail inbox [-n N] [--unread] [--from X] [--to ADDR] [--in archive|trash|sent|all] [--before ID]
+  clanker-mail search WORDS [--from X] [--to ADDR] [--unread] [-n N] [--before ID]
                                          Every word must appear in subject, from, to or body;
                                          "quote a phrase". Searches all folders.
-  cfmail read <id> [--peek] [--links] [--max-chars N]
+  clanker-mail read <id> [--peek] [--links] [--max-chars N]
                                          Marks read unless --peek. --links: only the URLs.
-  cfmail read <id> --save [DIR/] [--html] [--remote-images]
+  clanker-mail read <id> --save [DIR/] [--html] [--remote-images]
                                          Save as a file for a person to open (default ~/Downloads)
-  cfmail read <id> --screenshot [PATH] [--width N] [--remote-images]
+  clanker-mail read <id> --screenshot [PATH] [--width N] [--remote-images]
                                          Render the email to a PNG (default ~/Downloads; offline by default)
-  cfmail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
-  cfmail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
+  clanker-mail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
+  clanker-mail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
                                          (default ~/Downloads). A new folder with a dot needs the /.
-  cfmail wait [--from X] [--to ADDR] [--subject S] [--timeout 300] [--links] [--max-chars N]
+  clanker-mail wait [--from X] [--to ADDR] [--subject S] [--timeout 300] [--links] [--max-chars N]
                                          Block until matching unread mail arrives (or arrived in the last 2 min)
 
 Writing
-  cfmail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [--as ADDR] [BODY...]
-  cfmail reply <id> [--all] [--attach FILE]... [BODY...]
-  cfmail forward <id> --to a@x [BODY...]   BODY: a note above it
-  cfmail drafts                            List saved drafts
-  cfmail draft new [--to ...] [--subject S] [--reply ID [--all]] [--forward ID] [BODY...]
-  cfmail draft show|edit|send|delete <id>  Inspect, update, send, or delete a draft
+  clanker-mail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [--as ADDR] [BODY...]
+  clanker-mail reply <id> [--all] [--attach FILE]... [BODY...]
+  clanker-mail forward <id> --to a@x [BODY...]   BODY: a note above it
+  clanker-mail drafts                            List saved drafts
+  clanker-mail draft new [--to ...] [--subject S] [--reply ID [--all]] [--forward ID] [BODY...]
+  clanker-mail draft show|edit|send|delete <id>  Inspect, update, send, or delete a draft
 
 Organizing
-  cfmail archive | delete | restore <id>...
+  clanker-mail archive | delete | restore <id>...
                                          delete moves to trash (30 days); restore puts mail back in the inbox
 
 Web UI
-  cfmail ui [DIR] [--port 4123] [--no-open] [--builtin]
+  clanker-mail ui [DIR] [--port 4123] [--no-open] [--builtin]
                                          Start a local web UI & /api/* proxy on 127.0.0.1
-                                         Uses DIR, or ~/.config/cfmail/ui/ if present, else the built-in UI
-  cfmail ui --eject [DIR] [--force]      Write the built-in UI + API.md to DIR (default ~/.config/cfmail/ui)
-                                         to customize or build your own GUI on top of cfmail
+                                         Uses DIR, or ~/.config/clanker-mail/ui/ if present, else the built-in UI
+  clanker-mail ui --eject [DIR] [--force]      Write the built-in UI + API.md to DIR (default ~/.config/clanker-mail/ui)
+                                         to customize or build your own GUI on top of clanker-mail
 
 Setup
-  cfmail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
-  cfmail login --token[=T] | --token-stdin   Same, with the Worker's admin token (API_TOKEN)
-  cfmail logout                          Revoke this machine's token
-  cfmail devices [revoke <id>...]        List or cut off logged-in machines
-  cfmail setup-check [--to ADDR]         Check sending and receiving end to end (you reply to a test mail)
+  clanker-mail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
+  clanker-mail login --token[=T] | --token-stdin   Same, with the Worker's admin token (API_TOKEN)
+  clanker-mail logout                          Revoke this machine's token
+  clanker-mail devices [revoke <id>...]        List or cut off logged-in machines
+  clanker-mail setup-check [--to ADDR]         Check sending and receiving end to end (you reply to a test mail)
 
 Every address on the Worker's domain lands in this inbox; --to ADDR filters by it (including +tags),
 --as ADDR sends from it. Replies go out from the address the mail came to.
@@ -114,13 +114,13 @@ function parseArgs(argv) {
 }
 
 function die(msg, code = 1) {
-  process.stderr.write(`cfmail: ${msg}\n`);
+  process.stderr.write(`clanker-mail: ${msg}\n`);
   process.exit(code);
 }
 
 // ------------------------------------------------------------ config + http
 
-const cfgPath = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "cfmail", "config.json");
+const cfgPath = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "clanker-mail", "config.json");
 
 function readConfigFile() {
   const file = cfgPath();
@@ -141,11 +141,11 @@ function writeConfigFile(c) {
   fs.renameSync(tmp, file);
 }
 
-const DEVICE_PREFIX = "cfm_";
+const DEVICE_PREFIX = "cm_";
 
 function config() {
-  let url = process.env.CFMAIL_URL;
-  let token = process.env.CFMAIL_TOKEN;
+  let url = process.env.CLANKER_MAIL_URL;
+  let token = process.env.CLANKER_MAIL_TOKEN;
   const source = token ? "env" : "file";
   if (!url || !token) {
     const c = readConfigFile();
@@ -153,7 +153,7 @@ function config() {
     token ||= c.token;
   }
   if (!url || !token) {
-    die(`not configured: run \`cfmail login${url ? "" : " --url https://<your worker>"}\` (or set CFMAIL_URL and CFMAIL_TOKEN)`, 2);
+    die(`not configured: run \`clanker-mail login${url ? "" : " --url https://<your worker>"}\` (or set CLANKER_MAIL_URL and CLANKER_MAIL_TOKEN)`, 2);
   }
   return { url: url.replace(/\/+$/, ""), token, source };
 }
@@ -186,8 +186,8 @@ async function api(method, p, body, { raw = false, soft = false, softNetwork = f
       msg = `${data.error}${data.code ? ` [${data.code}]` : ""} (HTTP ${res.status})`;
     } catch {}
     if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
-      ? ": this machine's token was revoked or is unknown; run `cfmail login` to pair it again"
-      : ": run `cfmail login` to pair this machine";
+      ? ": this machine's token was revoked or is unknown; run `clanker-mail login` to pair it again"
+      : ": run `clanker-mail login` to pair this machine";
     if (soft) throw Object.assign(new Error(msg), { status: res.status, data });
     die(msg);
   }
@@ -200,21 +200,21 @@ async function api(method, p, body, { raw = false, soft = false, softNetwork = f
 const shortHash = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
 const SELF = fileURLToPath(import.meta.url);
 const skillFile = () =>
-  path.join(process.env.CFMAIL_SKILL_DIR || path.join(os.homedir(), ".claude", "skills", "email"), "SKILL.md");
+  path.join(process.env.CLANKER_MAIL_SKILL_DIR || path.join(os.homedir(), ".claude", "skills", "email"), "SKILL.md");
 
 const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 /**
  * Only plain installed copies are updated. Skipped: the path as installed (`linkPath`: the command as
  * run, or the configured skill path) or its folder is a symlink; the real file is inside a clone of this
- * repo (a root holding .git, cli/cfmail and skill/email/SKILL.md), so it is source; or the folder is read-only.
+ * repo (a root holding .git, cli/clanker-mail and skill/email/SKILL.md), so it is source; or the folder is read-only.
  */
 function updatable(file, linkPath, depth) {
   if (!fs.existsSync(file) || isLink(linkPath) || isLink(path.dirname(linkPath))) return false;
   const real = fs.realpathSync(file);
   let root = path.dirname(real);
   for (let i = 1; i < depth; i++) root = path.dirname(root);
-  if (["/.git", "/cli/cfmail", "/skill/email/SKILL.md"].every((f) => fs.existsSync(root + f))) return false;
+  if (["/.git", "/cli/clanker-mail", "/skill/email/SKILL.md"].every((f) => fs.existsSync(root + f))) return false;
   try {
     fs.accessSync(path.dirname(real), fs.constants.W_OK);
     return true;
@@ -230,11 +230,11 @@ let updateChecked = false;
  * per process. Failures only warn, so a command never fails because of an update.
  */
 async function selfUpdate(base, headers) {
-  if (updateChecked || /^(1|true|yes)$/i.test(process.env.CFMAIL_NO_UPDATE ?? "")) return;
+  if (updateChecked || /^(1|true|yes)$/i.test(process.env.CLANKER_MAIL_NO_UPDATE ?? "")) return;
   updateChecked = true;
   const targets = [
-    { name: "cfmail", file: SELF, linkPath: path.resolve(process.argv[1] ?? SELF), depth: 2, want: headers.get("x-cfmail-cli"), route: "/cli", mode: 0o755, check: (t) => t.startsWith("#!/usr/bin/env node") },
-    { name: "skill", file: skillFile(), linkPath: skillFile(), depth: 3, want: headers.get("x-cfmail-skill"), route: "/skill", mode: 0o644, check: (t) => t.startsWith("---") },
+    { name: "clanker-mail", file: SELF, linkPath: path.resolve(process.argv[1] ?? SELF), depth: 2, want: headers.get("x-clanker-mail-cli"), route: "/cli", mode: 0o755, check: (t) => t.startsWith("#!/usr/bin/env node") },
+    { name: "skill", file: skillFile(), linkPath: skillFile(), depth: 3, want: headers.get("x-clanker-mail-skill"), route: "/skill", mode: 0o644, check: (t) => t.startsWith("---") },
   ];
   for (const t of targets) {
     try {
@@ -247,9 +247,9 @@ async function selfUpdate(base, headers) {
       const tmp = `${t.file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, buf, { mode: t.mode });
       fs.renameSync(tmp, t.file);
-      process.stderr.write(`cfmail: updated ${t.name} to match the Worker (${t.want})\n`);
+      process.stderr.write(`clanker-mail: updated ${t.name} to match the Worker (${t.want})\n`);
     } catch (e) {
-      process.stderr.write(`cfmail: could not update ${t.name}: ${e.message}\n`);
+      process.stderr.write(`clanker-mail: could not update ${t.name}: ${e.message}\n`);
     }
   }
 }
@@ -500,7 +500,7 @@ function printMessage(m, opts = {}) {
   } else if (opts.max_chars !== undefined) {
     const n = parseInt(opts.max_chars, 10);
     if (!(n >= 0)) die(`bad --max-chars '${opts.max_chars}'`);
-    if (body.length > n) body = `${body.slice(0, n)}\n[… ${body.length - n} more chars: cfmail read ${m.id} --peek]`;
+    if (body.length > n) body = `${body.slice(0, n)}\n[… ${body.length - n} more chars: clanker-mail read ${m.id} --peek]`;
   }
   console.log(neutralize(body));
   if (untrusted) console.log(`</${tag}>`);
@@ -643,7 +643,7 @@ function renderHeaderBanner(m) {
       `<span style="all:initial;font:13px/1.45 system-ui,-apple-system,sans-serif;color:#111827;word-break:break-word">${escapeHtml(v)}</span></div>`,
     )
     .join("\n");
-  return `<div data-cfmail-header style="all:initial;display:block;box-sizing:border-box;width:100%;background:#f6f7f9;border-bottom:1px solid #e5e7eb;padding:16px 24px">` +
+  return `<div data-clanker-mail-header style="all:initial;display:block;box-sizing:border-box;width:100%;background:#f6f7f9;border-bottom:1px solid #e5e7eb;padding:16px 24px">` +
     `<div style="all:initial;display:block;font:600 17px/1.35 system-ui,-apple-system,sans-serif;color:#111827;margin:0 0 8px 0;word-break:break-word">${subject}</div>` +
     `${rows}</div>\n`;
 }
@@ -727,12 +727,12 @@ const isFolderArg = (p) => /[\/\\]$/.test(p) || (fs.existsSync(p) && fs.statSync
 const looksLikeFile = (p) => !isFolderArg(p) && !!path.extname(p);
 
 /**
- * Where a bare --save writes: ~/Downloads, or a cfmail folder in the temp dir. Never the working directory,
+ * Where a bare --save writes: ~/Downloads, or a clanker-mail folder in the temp dir. Never the working directory,
  * which for an agent is usually a project whose tools would pick up a sender's file (conftest.py, CLAUDE.md).
  */
 function defaultSaveDir() {
   const downloads = path.join(os.homedir(), "Downloads");
-  return fs.existsSync(downloads) && fs.statSync(downloads).isDirectory() ? downloads : path.join(os.tmpdir(), "cfmail");
+  return fs.existsSync(downloads) && fs.statSync(downloads).isDirectory() ? downloads : path.join(os.tmpdir(), "clanker-mail");
 }
 
 /** Write files fetched in full beforehand; print one "saved <absolute path> (type, size)" line per file. */
@@ -743,7 +743,7 @@ function writeSaved(files, m, opts) {
       fs.mkdirSync(path.dirname(f.path), { recursive: true });
       fs.writeFileSync(f.path, f.buf, { flag: "wx" }); // never replace a file that's already there
     } catch (e) {
-      for (const s of saved) process.stderr.write(`cfmail: already saved ${s.path}\n`);
+      for (const s of saved) process.stderr.write(`clanker-mail: already saved ${s.path}\n`);
       die(`can't write ${f.path}: ${e.code ?? e.message}`);
     }
     saved.push({ path: f.path, type: f.type, size: Buffer.byteLength(f.buf) });
@@ -854,11 +854,11 @@ function findPlaywrightBrowser() {
 }
 
 function findBrowser() {
-  if (process.env.CFMAIL_BROWSER) {
-    if (!isExecutable(process.env.CFMAIL_BROWSER)) {
-      die(`CFMAIL_BROWSER is not an executable file: ${process.env.CFMAIL_BROWSER}`);
+  if (process.env.CLANKER_MAIL_BROWSER) {
+    if (!isExecutable(process.env.CLANKER_MAIL_BROWSER)) {
+      die(`CLANKER_MAIL_BROWSER is not an executable file: ${process.env.CLANKER_MAIL_BROWSER}`);
     }
-    return process.env.CFMAIL_BROWSER;
+    return process.env.CLANKER_MAIL_BROWSER;
   }
   const onPath = findInPath([
     "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser",
@@ -1098,7 +1098,7 @@ function isAllowedBrowserUrl(rawUrl, htmlUrl, remoteImages) {
   return u.protocol === "https:" && !isPrivateHost(u.hostname);
 }
 
-/** Minimal environment for headless Chromium so CFMAIL_TOKEN and other ambient secrets are never exposed. */
+/** Minimal environment for headless Chromium so CLANKER_MAIL_TOKEN and other ambient secrets are never exposed. */
 function browserEnv(profileDir) {
   const keep = new Set([
     "PATH", "HOME", "LANG", "TZ", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
@@ -1113,7 +1113,7 @@ function browserEnv(profileDir) {
 }
 
 async function renderHtmlToPng(html, { browser, width = 800, remoteImages = false } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-shot-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-shot-"));
   let child;
   let cdp;
   try {
@@ -1139,7 +1139,7 @@ async function renderHtmlToPng(html, { browser, width = 800, remoteImages = fals
       "--hide-scrollbars",
       "--mute-audio",
       "--blink-settings=scriptEnabled=false",
-      ...(process.env.CFMAIL_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
+      ...(process.env.CLANKER_MAIL_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
       ...(!remoteImages ? ["--host-resolver-rules=MAP * ~NOTFOUND"] : []),
       "about:blank",
     ];
@@ -1166,8 +1166,8 @@ async function renderHtmlToPng(html, { browser, width = 800, remoteImages = fals
       child.once("error", (e) => { clearTimeout(timer); reject(e); });
       child.once("exit", (code) => {
         clearTimeout(timer);
-        const rootHint = process.getuid?.() === 0 && process.env.CFMAIL_NO_SANDBOX !== "1"
-          ? " (running as root? set CFMAIL_NO_SANDBOX=1 if Chrome's sandbox is unavailable)"
+        const rootHint = process.getuid?.() === 0 && process.env.CLANKER_MAIL_NO_SANDBOX !== "1"
+          ? " (running as root? set CLANKER_MAIL_NO_SANDBOX=1 if Chrome's sandbox is unavailable)"
           : "";
         reject(new Error(`browser exited (${code}) before DevTools was ready: ${errBuf.trim().slice(-200)}${rootHint}`));
       });
@@ -1257,8 +1257,8 @@ async function screenshotMessage(id, opts) {
   const browser = findBrowser();
   if (!browser) {
     die(
-      "no Chrome/Chromium found (install Chrome/Chromium, set CFMAIL_BROWSER=/path/to/chrome, " +
-      "or use `cfmail read <id> --save --html` for a self-contained HTML file)",
+      "no Chrome/Chromium found (install Chrome/Chromium, set CLANKER_MAIL_BROWSER=/path/to/chrome, " +
+      "or use `clanker-mail read <id> --save --html` for a self-contained HTML file)",
     );
   }
   const m = await api("GET", `/api/messages/${id}?peek=1`);
@@ -1384,7 +1384,7 @@ async function doSend(body, opts, extra) {
       return { ...r2, attachments_dropped: true, warning: r2.warning ? `${r2.warning}; ${note}` : note };
     });
   } else r = await api("POST", "/api/send", body);
-  if (r.warning) process.stderr.write(`cfmail: warning: ${r.warning}\n`);
+  if (r.warning) process.stderr.write(`clanker-mail: warning: ${r.warning}\n`);
   if (opts.json || opts.json_full) return console.log(JSON.stringify(r));
   console.log(sentLine(r, extra?.(r) ?? ""));
 }
@@ -1462,7 +1462,7 @@ function moreHint(cmd, last, full) {
     if (argv[i].startsWith("--before=")) continue;
     args.push(/^[\w@.,:+=\/-]+$/.test(argv[i]) ? argv[i] : JSON.stringify(argv[i]));
   }
-  return ["cfmail", cmd, ...args, "--before", last].join(" ");
+  return ["clanker-mail", cmd, ...args, "--before", last].join(" ");
 }
 
 // ------------------------------------------------------------ state changes
@@ -1476,7 +1476,7 @@ const ACTIONS = {
 async function changeState(cmd, ids, opts) {
   const action = ACTIONS[cmd];
   if (action.feature) await requireFeature(action.feature, cmd);
-  if (!ids.length) die(`usage: cfmail ${cmd} <id>...`);
+  if (!ids.length) die(`usage: clanker-mail ${cmd} <id>...`);
   for (const id of ids) if (!ID_RE.test(id)) die(`not a message id: ${id}`);
 
   const failed = [];
@@ -1496,7 +1496,7 @@ async function changeState(cmd, ids, opts) {
   }
   const bad = new Set(failed.map(([id]) => id));
   const ok = ids.filter((id) => !bad.has(id));
-  for (const [id, msg] of failed) process.stderr.write(`cfmail: ${id}: ${msg}\n`);
+  for (const [id, msg] of failed) process.stderr.write(`clanker-mail: ${id}: ${msg}\n`);
   if (opts.json || opts.json_full) console.log(JSON.stringify({ [action.verb.replace(/ /g, "_")]: ok, failed: [...bad] }));
   else if (ok.length) console.log(`${action.verb}: ${ok.join(" ")}`);
   if (failed.length) process.exit(1);
@@ -1570,7 +1570,7 @@ async function loggedIn(url, d, how) {
   const old = readConfigFile();
   saveLogin(url, d.token, { device_id: d.device_id, device_name: d.device_name });
   console.log(`Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${how}.`);
-  console.log(dim(`Config: ${cfgPath()}. Revoke it any time with: cfmail devices revoke ${d.device_id}`));
+  console.log(dim(`Config: ${cfgPath()}. Revoke it any time with: clanker-mail devices revoke ${d.device_id}`));
   // Logging in again replaces this machine's device token: revoke the old one so it doesn't linger.
   if (old.token?.startsWith(DEVICE_PREFIX) && old.token !== d.token && (old.url ?? "").replace(/\/+$/, "") === url) {
     const label = old.device_id ? ` (${cleanLine(old.device_id)})` : "";
@@ -1583,18 +1583,18 @@ async function loggedIn(url, d, how) {
       if (r.ok) console.log(dim(`Revoked this machine's previous token${label}.`));
       else if (r.status !== 401) throw new Error(`HTTP ${r.status}`);
     } catch (e) {
-      process.stderr.write(`cfmail: could not revoke the previous token${label} (${e.message}); see cfmail devices\n`);
+      process.stderr.write(`clanker-mail: could not revoke the previous token${label} (${e.message}); see clanker-mail devices\n`);
     }
   }
-  if (process.env.CFMAIL_TOKEN) {
-    process.stderr.write("cfmail: note: CFMAIL_TOKEN is set and overrides the config; unset it to use this device token\n");
+  if (process.env.CLANKER_MAIL_TOKEN) {
+    process.stderr.write("clanker-mail: note: CLANKER_MAIL_TOKEN is set and overrides the config; unset it to use this device token\n");
   }
 }
 
 async function login(opts) {
   const saved = readConfigFile();
-  const url = String((typeof opts.url === "string" && opts.url) || process.env.CFMAIL_URL || saved.url || "").trim().replace(/\/+$/, "");
-  if (!url) die("usage: cfmail login --url https://agent-mail.<subdomain>.workers.dev");
+  const url = String((typeof opts.url === "string" && opts.url) || process.env.CLANKER_MAIL_URL || saved.url || "").trim().replace(/\/+$/, "");
+  if (!url) die("usage: clanker-mail login --url https://clanker-mail.<subdomain>.workers.dev");
   if (!/^https?:\/\/[^\s/]+/.test(url)) die(`not a URL: ${url}`);
   const name = clean(opts.name ?? os.hostname()).trim().slice(0, 64) || "device";
   const sameWorker = saved.url && saved.url.replace(/\/+$/, "") === url;
@@ -1618,16 +1618,16 @@ async function login(opts) {
       // The Worker predates device tokens: the admin token is all there is.
       if (explicit) {
         saveLogin(url, admin);
-        console.log(`Saved the token in ${cfgPath()}. This Worker predates per-device tokens; redeploy it, then run cfmail login again.`);
-      } else console.log("This Worker predates per-device tokens; the config's token keeps working. Redeploy it, then run cfmail login again.");
+        console.log(`Saved the token in ${cfgPath()}. This Worker predates per-device tokens; redeploy it, then run clanker-mail login again.`);
+      } else console.log("This Worker predates per-device tokens; the config's token keeps working. Redeploy it, then run clanker-mail login again.");
       return;
     }
     if (explicit) die(`the Worker refused the admin token: ${errText(r)}`);
-    process.stderr.write(`cfmail: the token in the config was refused (${errText(r)}); logging in by email instead\n`);
+    process.stderr.write(`clanker-mail: the token in the config was refused (${errText(r)}); logging in by email instead\n`);
   }
 
   const start = await postJson(url, "/pair/start", { name }).catch((e) => die(e.message));
-  if (start.status === 404) die(`${url} doesn't offer email login (an older Worker?); redeploy it, or use cfmail login --token`);
+  if (start.status === 404) die(`${url} doesn't offer email login (an older Worker?); redeploy it, or use clanker-mail login --token`);
   if (start.status !== 200) die(errText(start));
   const { code, poll_secret, address, expires_at } = start.data;
   const interval = Math.min(Math.max(Number(start.data.interval_ms) || 3000, 200), 30_000);
@@ -1635,7 +1635,7 @@ async function login(opts) {
   // the login completes the moment the email lands. Older Workers answer at once, and we poll.
   const maxWait = Math.min(Math.max(Number(start.data.max_wait_ms) || 0, 0), 60_000);
   let held = maxWait > 0;
-  const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve cfmail login for "${name}".`)}`;
+  const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve clanker-mail login for "${name}".`)}`;
   const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
   console.log(`To approve this machine ("${name}"), send an email`);
   console.log(`  from:     one of your access emails (ACCESS_EMAILS)`);
@@ -1675,7 +1675,7 @@ async function login(opts) {
     if (r.status === 200 && r.data.status === "approved") {
       return await loggedIn(url, r.data, r.data.approved_by ? `, approved by ${cleanLine(r.data.approved_by)}` : "");
     }
-    if (r.status === 410) die("the code expired before the email arrived; run cfmail login again (check that the mail came from a trusted address and passed DMARC)", 3);
+    if (r.status === 410) die("the code expired before the email arrived; run clanker-mail login again (check that the mail came from a trusted address and passed DMARC)", 3);
     die(errText(r));
   }
   die("gave up waiting for the approval email", 3);
@@ -1689,37 +1689,37 @@ async function logout(opts) {
     });
   }
   if (source === "env") {
-    console.log(token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token. Unset CFMAIL_TOKEN." : "The token comes from CFMAIL_TOKEN; unset it.");
+    console.log(token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token. Unset CLANKER_MAIL_TOKEN." : "The token comes from CLANKER_MAIL_TOKEN; unset it.");
     return;
   }
   const c = readConfigFile();
   for (const k of ["token", "device_id", "device_name"]) delete c[k];
   writeConfigFile(c);
-  console.log(`${token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token and removed" : "Removed"} it from ${cfgPath()}.${url ? ` Log in again with: cfmail login` : ""}`);
+  console.log(`${token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token and removed" : "Removed"} it from ${cfgPath()}.${url ? ` Log in again with: clanker-mail login` : ""}`);
 }
 
 async function devices(pos, opts) {
   await requireFeature("devices", "devices");
   const [sub, ...ids] = pos;
   if (sub === "revoke" || sub === "rm") {
-    if (!ids.length) die("usage: cfmail devices revoke <id>...");
+    if (!ids.length) die("usage: clanker-mail devices revoke <id>...");
     const done = [];
     let failed = false;
     for (const id of ids) {
       if (!ID_RE.test(id)) die(`not a device id: ${id}`);
       const r = await api("DELETE", `/api/devices/${id}`, null, { soft: true }).catch((e) => {
-        process.stderr.write(`cfmail: ${id}: ${e.message}\n`);
+        process.stderr.write(`clanker-mail: ${id}: ${e.message}\n`);
         failed = true;
       });
       if (r) done.push(r);
     }
     if (opts.json || opts.json_full) console.log(JSON.stringify({ revoked: done.map((r) => r.revoked) }));
     else if (done.length) console.log(`revoked: ${done.map((r) => r.revoked).join(" ")}`);
-    if (done.some((r) => r.self)) process.stderr.write("cfmail: that was this machine; run cfmail login to pair it again\n");
+    if (done.some((r) => r.self)) process.stderr.write("clanker-mail: that was this machine; run clanker-mail login to pair it again\n");
     if (failed) process.exit(1);
     return;
   }
-  if (sub) die("usage: cfmail devices [revoke <id>...]");
+  if (sub) die("usage: clanker-mail devices [revoke <id>...]");
   const { devices: list } = await api("GET", "/api/devices");
   if (opts.json || opts.json_full) return console.log(JSON.stringify(list, null, opts.json_full ? 2 : 0));
   if (!list.length) return console.log("no paired devices (the admin token isn't listed)");
@@ -1818,7 +1818,7 @@ async function setupCheck(opts) {
     line(false, "Receiving", view.status === "expired"
       ? "the check expired (30 min) before a reply reached the Worker; run it again"
       : `no reply reached the Worker within ${span}`);
-    more([`The reply must come from ${view.to} itself: a reply from another address is ordinary mail (see cfmail inbox).`]);
+    more([`The reply must come from ${view.to} itself: a reply from another address is ordinary mail (see clanker-mail inbox).`]);
     more(receivingFix(view, s.address));
     finish(view, 3);
   }
@@ -1826,7 +1826,7 @@ async function setupCheck(opts) {
   if (!view.reply.trusted) {
     line(false, "Trust", `the reply didn't pass DMARC (dmarc=${view.reply.dmarc}), so mail from ${view.to} is marked untrusted`);
     more([
-      "and can't approve a cfmail login. Reply straight from that mailbox (not through a forwarder or alias), and",
+      "and can't approve a clanker-mail login. Reply straight from that mailbox (not through a forwarder or alias), and",
       `make sure its domain publishes SPF/DKIM/DMARC; or trust another address you own.`,
     ]);
     finish(view, 1);
@@ -1864,7 +1864,7 @@ const UI_MIME = {
 
 const PROXY_RES_HEADERS = [
   "content-type", "content-disposition", "x-content-type",
-  "cache-control", "etag", "date", "x-cfmail-cli", "x-cfmail-skill",
+  "cache-control", "etag", "date", "x-clanker-mail-cli", "x-clanker-mail-skill",
 ];
 const PROXY_METHODS = new Set(["GET", "HEAD", "POST", "PATCH", "DELETE"]);
 const MAX_PROXY_BODY = 32 * 1024 * 1024;
@@ -1974,7 +1974,7 @@ function ejectUi(targetDir, opts) {
   console.log(`  ${htmlPath}`);
   console.log(`  ${docPath}`);
   console.log(`\nEdit index.html (or replace it with any static site), then run:`);
-  console.log(`  ${isDefault ? "cfmail ui" : `cfmail ui ${dir}`}`);
+  console.log(`  ${isDefault ? "clanker-mail ui" : `clanker-mail ui ${dir}`}`);
 }
 
 async function runUi(pos, opts) {
@@ -2173,10 +2173,10 @@ async function runUi(pos, opts) {
 
   actualPort = server.address().port;
   const localUrl = `http://127.0.0.1:${actualPort}`;
-  console.log(`cfmail UI listening at ${bold(localUrl)}`);
+  console.log(`clanker-mail UI listening at ${bold(localUrl)}`);
   console.log(dim(`  UI:     ${uiSource}`));
   console.log(dim(`  Worker: ${cfg.url}`));
-  if (!staticRoot) console.log(dim(`  Tip:    run \`cfmail ui --eject\` to customize the UI`));
+  if (!staticRoot) console.log(dim(`  Tip:    run \`clanker-mail ui --eject\` to customize the UI`));
   console.log(dim(`  Press Ctrl-C to stop.`));
 
   if (process.stdout.isTTY && !opts.no_open && !process.env.CI) {
@@ -2195,18 +2195,18 @@ async function runUi(pos, opts) {
   });
 }
 
-const UI_API_DOC = `# Customizing the cfmail Web UI
+const UI_API_DOC = `# Customizing the clanker-mail Web UI
 
-\`cfmail ui\` runs a local HTTP server on \`127.0.0.1\` that:
+\`clanker-mail ui\` runs a local HTTP server on \`127.0.0.1\` that:
 
-1. Serves static files from this folder (or any folder passed to \`cfmail ui <DIR>\`).
-2. Proxies \`/api/*\` to your agent-mail Worker using your existing \`cfmail\` login (no tokens in browser storage, no CORS setup).
+1. Serves static files from this folder (or any folder passed to \`clanker-mail ui <DIR>\`).
+2. Proxies \`/api/*\` to your clanker-mail Worker using your existing \`clanker-mail\` login (no tokens in browser storage, no CORS setup).
 
-If this folder is \`~/.config/cfmail/ui\`, \`cfmail ui\` loads it automatically.
+If this folder is \`~/.config/clanker-mail/ui\`, \`clanker-mail ui\` loads it automatically.
 
 ## Using a dev server (Vite, Next, SvelteKit, etc.)
 
-Keep \`cfmail ui --no-open\` running in one terminal and proxy \`/api\` from your framework's dev server to \`http://127.0.0.1:4123\`. Because \`cfmail ui\` checks \`Host\` and \`Origin\` to block cross-site requests, rewrite both in your dev proxy — for example, in \`vite.config.js\`:
+Keep \`clanker-mail ui --no-open\` running in one terminal and proxy \`/api\` from your framework's dev server to \`http://127.0.0.1:4123\`. Because \`clanker-mail ui\` checks \`Host\` and \`Origin\` to block cross-site requests, rewrite both in your dev proxy — for example, in \`vite.config.js\`:
 
 \`\`\`js
 export default {
@@ -2222,7 +2222,7 @@ export default {
 };
 \`\`\`
 
-When you build static assets (e.g. \`dist/\`), serve them directly with \`cfmail ui ./dist\`.
+When you build static assets (e.g. \`dist/\`), serve them directly with \`clanker-mail ui ./dist\`.
 
 ## API endpoints (proxied at \`/api/*\`)
 
@@ -2257,7 +2257,7 @@ const BUILTIN_UI_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cfmail</title>
+<title>clanker-mail</title>
 <style>
 :root {
   --bg: #0c0d10;
@@ -2593,7 +2593,7 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
 <div class="app" id="app">
   <aside class="sidebar">
     <div class="brand">
-      <div class="brand-l"><div class="logo">c</div><span>cfmail</span></div>
+      <div class="brand-l"><div class="logo">c</div><span>clanker-mail</span></div>
       <span class="dot" id="liveDot" title="Live updates"></span>
     </div>
     <button class="cmd-btn" id="cmdBtn"><span>Search or jump…</span><span class="kbd">⌘K</span></button>
@@ -2602,13 +2602,13 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
     <div class="sidebar-foot">
       <div class="addr" id="address">loading…</div>
       <div class="quota-box" id="quotaBox" hidden>
-        <div class="quota-row" id="quotaRow" title="Worker DAILY_SEND_LIMIT (rolling 24h recipients; also in cfmail status)">
+        <div class="quota-row" id="quotaRow" title="Worker DAILY_SEND_LIMIT (rolling 24h recipients; also in clanker-mail status)">
           <span>Daily limit</span><span id="quotaText">0 / 50</span>
         </div>
         <div class="quota-bar"><i id="quotaFill"></i></div>
       </div>
       <div class="foot-actions">
-        <span title="Run cfmail ui --eject to customize"><code>--eject</code> to customize</span>
+        <span title="Run clanker-mail ui --eject to customize"><code>--eject</code> to customize</span>
         <button type="button" id="themeBtn" title="Toggle light / dark">Theme</button>
       </div>
     </div>
@@ -2737,11 +2737,11 @@ function currentTheme() {
 }
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
-  try { localStorage.setItem("cfmail-theme", theme); } catch {}
+  try { localStorage.setItem("clanker-mail-theme", theme); } catch {}
 }
 (function initTheme() {
   let saved = null;
-  try { saved = localStorage.getItem("cfmail-theme"); } catch {}
+  try { saved = localStorage.getItem("clanker-mail-theme"); } catch {}
   if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
 })();
 $("themeBtn").onclick = () => applyTheme(currentTheme() === "light" ? "dark" : "light");
@@ -2825,7 +2825,7 @@ function renderList() {
       r.querySelectorAll(".row-acts button").forEach((b) => {
         b.onclick = (e) => {
           e.stopPropagation();
-          if (b.dataset.act === "ref") copyRef("cfmail draft show " + id);
+          if (b.dataset.act === "ref") copyRef("clanker-mail draft show " + id);
           if (b.dataset.act === "del") deleteDraft(id);
         };
       });
@@ -2871,7 +2871,7 @@ function renderList() {
         e.stopPropagation();
         const m = state.messages.find((x) => x.id === id);
         if (!m) return;
-        if (b.dataset.act === "ref") copyRef("cfmail read " + id);
+        if (b.dataset.act === "ref") copyRef("clanker-mail read " + id);
         if (b.dataset.act === "arch") patchId(id, { archived: !m.archived }, !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived"));
         if (b.dataset.act === "del") patchId(id, m.deleted_at ? { deleted: false, archived: false } : { deleted: true }, true);
       };
@@ -2994,8 +2994,8 @@ function renderDraft() {
     "</div>";
 
   $("backBtn").onclick = () => $("app").classList.remove("reading");
-  $("draftRefPill").onclick = () => copyRef("cfmail draft show " + d.id);
-  $("copyDraftRefBtn").onclick = () => copyRef("cfmail draft show " + d.id);
+  $("draftRefPill").onclick = () => copyRef("clanker-mail draft show " + d.id);
+  $("copyDraftRefBtn").onclick = () => copyRef("clanker-mail draft show " + d.id);
   $("delDraftBtn").onclick = () => deleteDraft(d.id);
 
   async function saveCurrent() {
@@ -3129,7 +3129,7 @@ function renderThread() {
           "</div>" +
           '<div class="msg-meta-r">' +
             trustText + "<span>&middot;</span><span>" + esc(fmtDate(msg.date || msg.created_at)) + "</span>" +
-            '<button type="button" class="ref-pill msg-ref-btn" data-id="' + esc(msg.id) + '" title="Copy agent ref: cfmail read ' + esc(msg.id) + '">' + esc(msg.id) + "</button>" +
+            '<button type="button" class="ref-pill msg-ref-btn" data-id="' + esc(msg.id) + '" title="Copy agent ref: clanker-mail read ' + esc(msg.id) + '">' + esc(msg.id) + "</button>" +
             htmlToggle +
           "</div>" +
         "</div>" +
@@ -3169,11 +3169,11 @@ function renderThread() {
     "</form>";
 
   const removeOnArchive = !state.q && (state.folder === "inbox" || state.folder === "unread" || state.folder === "archived");
-  const threadRef = t.messages.length > 1 ? "cfmail thread " + m.thread_id : "cfmail read " + m.id;
+  const threadRef = t.messages.length > 1 ? "clanker-mail thread " + m.thread_id : "clanker-mail read " + m.id;
   $("backBtn").onclick = () => $("app").classList.remove("reading");
   $("copyRefBtn").onclick = () => copyRef(threadRef);
   $("reader").querySelectorAll(".msg-ref-btn").forEach((b) => {
-    b.onclick = () => copyRef("cfmail read " + b.dataset.id);
+    b.onclick = () => copyRef("clanker-mail read " + b.dataset.id);
   });
   $("quickDraftBtn").onclick = async () => {
     const text = $("quickReplyText").value;
@@ -3422,11 +3422,11 @@ function paletteActions(q) {
   if (state.selectedDraft) {
     const d = state.selectedDraft;
     base.splice(1, 0,
-      { label: "Copy agent ref (cfmail draft show " + d.id + ")", run: () => copyRef("cfmail draft show " + d.id) },
+      { label: "Copy agent ref (clanker-mail draft show " + d.id + ")", run: () => copyRef("clanker-mail draft show " + d.id) },
     );
   } else if (state.thread) {
     const m = state.thread.focus;
-    const ref = state.thread.messages.length > 1 ? "cfmail thread " + m.thread_id : "cfmail read " + m.id;
+    const ref = state.thread.messages.length > 1 ? "clanker-mail thread " + m.thread_id : "clanker-mail read " + m.id;
     base.splice(1, 0,
       { label: "Copy agent ref (" + ref + ")", run: () => copyRef(ref) },
       { label: m.archived ? "Unarchive current message" : "Archive current message", kbd: "E", run: () => $("archBtn")?.click() },
@@ -3591,7 +3591,7 @@ async function main() {
       console.log(dim(`access emails: ${access.join(", ") || "(none)"}`));
       console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
       if (s.auth?.kind === "device") console.log(dim(`this machine: device "${cleanLine(s.auth.device_name)}" (${s.auth.device_id})`));
-      else if (s.auth?.kind === "admin") console.log(dim("this machine uses the admin token; `cfmail login` gives it its own revocable token"));
+      else if (s.auth?.kind === "admin") console.log(dim("this machine uses the admin token; `clanker-mail login` gives it its own revocable token"));
       if (!s.api_version) console.log(dim(`worker predates attachments/forward/trash: redeploy to enable them`));
       return;
     }
@@ -3611,7 +3611,7 @@ async function main() {
     }
 
     case "search": {
-      if (!pos.length && !opts.from && !opts.to) die("usage: cfmail search WORDS [--from X] [--to ADDR] [--unread]");
+      if (!pos.length && !opts.from && !opts.to) die("usage: clanker-mail search WORDS [--from X] [--to ADDR] [--unread]");
       const { msgs, full, last } = await listMessages({
         folder: "all", q: pos.length ? pos.join(" ") : undefined, from: opts.from, to: opts.to, unread: opts.unread,
         limit: opts.limit, before: opts.before,
@@ -3621,7 +3621,7 @@ async function main() {
 
     case "read":
     case "show": {
-      const id = pos[0] ?? die("usage: cfmail read <id>");
+      const id = pos[0] ?? die("usage: clanker-mail read <id>");
       if (screenshotting) return screenshotMessage(id, opts);
       if (saving) return saveMessage(id, opts);
       if (opts.raw || opts.html) {
@@ -3633,7 +3633,7 @@ async function main() {
     }
 
     case "thread": {
-      const id = pos[0] ?? die("usage: cfmail thread <id>");
+      const id = pos[0] ?? die("usage: clanker-mail thread <id>");
       let threadId = id;
       const m = await api("GET", `/api/messages/${id}?peek=1`, null, { soft: true }).catch(() => null);
       if (m) threadId = m.thread_id;
@@ -3673,7 +3673,7 @@ async function main() {
     }
 
     case "reply": {
-      const id = pos[0] ?? die("usage: cfmail reply <id> [--all] --body ...");
+      const id = pos[0] ?? die("usage: clanker-mail reply <id> [--all] --body ...");
       const body = {
         reply_to_id: id,
         reply_all: !!opts.all,
@@ -3691,7 +3691,7 @@ async function main() {
 
     case "forward":
     case "fwd": {
-      const id = pos[0] ?? die("usage: cfmail forward <id> --to a@x [NOTE...]");
+      const id = pos[0] ?? die("usage: clanker-mail forward <id> --to a@x [NOTE...]");
       await requireFeature("forward", "forward");
       const body = { forward_id: id, to: opts.to ?? die("--to is required"), cc: opts.cc, text: await readBody(opts, pos.slice(1)), from: opts.as };
       return doSend(body, opts);
@@ -3713,7 +3713,7 @@ async function main() {
     case "draft": {
       await requireFeature("drafts", "drafts");
       const [sub, ...args] = pos;
-      if (!sub) die("usage: cfmail draft new|show|edit|send|delete ...");
+      if (!sub) die("usage: clanker-mail draft new|show|edit|send|delete ...");
       if (sub === "new" || sub === "create") {
         const body = {
           to: opts.to,
@@ -3732,7 +3732,7 @@ async function main() {
         return;
       }
       if (sub === "edit" || sub === "update") {
-        const id = args[0] ?? die("usage: cfmail draft edit <id> [--to ...] [--subject ...] [BODY...]");
+        const id = args[0] ?? die("usage: clanker-mail draft edit <id> [--to ...] [--subject ...] [BODY...]");
         if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
         const body = {};
         if (opts.to !== undefined) body.to = opts.to;
@@ -3752,7 +3752,7 @@ async function main() {
         return;
       }
       if (sub === "send") {
-        const id = args[0] ?? die("usage: cfmail draft send <id>");
+        const id = args[0] ?? die("usage: clanker-mail draft send <id>");
         if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
         const r = await api("POST", `/api/drafts/${encodeURIComponent(id)}/send`, {});
         if (opts.json || opts.json_full) return console.log(JSON.stringify(r, null, opts.json_full ? 2 : 0));
@@ -3761,14 +3761,14 @@ async function main() {
         return;
       }
       if (sub === "delete" || sub === "rm") {
-        const id = args[0] ?? die("usage: cfmail draft delete <id>");
+        const id = args[0] ?? die("usage: clanker-mail draft delete <id>");
         if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
         const r = await api("DELETE", `/api/drafts/${encodeURIComponent(id)}`);
         if (opts.json || opts.json_full) return console.log(JSON.stringify(r, null, opts.json_full ? 2 : 0));
         console.log(`Deleted draft ${id}`);
         return;
       }
-      const id = sub === "show" ? (args[0] ?? die("usage: cfmail draft show <id>")) : sub;
+      const id = sub === "show" ? (args[0] ?? die("usage: clanker-mail draft show <id>")) : sub;
       if (!ID_RE.test(id)) die(sub === "show" ? `not a draft id: ${id}` : `unknown draft subcommand: ${sub} (expected new|show|edit|send|delete)`);
       const d = await api("GET", `/api/drafts/${encodeURIComponent(id)}`);
       if (opts.json || opts.json_full) return console.log(JSON.stringify(d, null, opts.json_full ? 2 : 0));
@@ -3788,7 +3788,7 @@ async function main() {
     case "attachment":
     case "att": {
       const [id, n] = pos;
-      if (!id) die("usage: cfmail attachment <id> [n] [-o path]");
+      if (!id) die("usage: clanker-mail attachment <id> [n] [-o path]");
       return saveAttachments(id, n, opts);
     }
 
@@ -3857,7 +3857,7 @@ async function main() {
     }
 
     default:
-      die(`unknown command '${cmd}' — see cfmail help`);
+      die(`unknown command '${cmd}' — see clanker-mail help`);
   }
 }
 

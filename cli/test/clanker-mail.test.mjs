@@ -1,4 +1,4 @@
-// Tests for cli/cfmail against a fake worker API. Run: node --test cli/test
+// Tests for cli/clanker-mail against a fake worker API. Run: node --test cli/test
 // Fixtures are synthetic; never commit real inbox mail.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "cfmail");
+const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "clanker-mail");
 const ZWNJ = String.fromCharCode(0x200c);
 const NBSP = String.fromCharCode(0xa0);
 const SELF = "claude@agent.example.com";
@@ -52,7 +52,7 @@ const FIXTURES = [
 /** Start a fake worker. Returns {url, reqs, close}. */
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
 
-/** bundle: {cli, skill} served at /cli and /skill and advertised in x-cfmail-* headers (servedCli overrides the body). */
+/** bundle: {cli, skill} served at /cli and /skill and advertised in x-clanker-mail-* headers (servedCli overrides the body). */
 async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false } = {}) {
   const reqs = [];
   const draftStore = drafts.map((d) => ({ ...d }));
@@ -65,7 +65,7 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end(url.pathname === "/cli" ? bundle.servedCli ?? bundle.cli : bundle.skill);
     }
-    const versionHeaders = bundle ? { "x-cfmail-cli": shortHash(bundle.cli), "x-cfmail-skill": shortHash(bundle.skill) } : {};
+    const versionHeaders = bundle ? { "x-clanker-mail-cli": shortHash(bundle.cli), "x-clanker-mail-skill": shortHash(bundle.skill) } : {};
     const send = (code, data) => {
       res.writeHead(code, { "content-type": "application/json", ...versionHeaders });
       res.end(JSON.stringify(data));
@@ -193,7 +193,7 @@ function run(w, args, { input, cli = CLI, env = {}, cwd, home } = {}) {
     const p = spawn(process.execPath, [cli, ...args], {
       cwd,
       env: {
-        ...process.env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CFMAIL_SKILL_DIR: "/nonexistent",
+        ...process.env, CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CLANKER_MAIL_SKILL_DIR: "/nonexistent",
         ...(home ? { HOME: home, TMPDIR: home } : {}), ...env,
       },
     });
@@ -232,7 +232,7 @@ test("inbox: full addresses, quoted untrusted subjects, compact", () =>
 test("inbox: prints a paging hint when the page is full, and --before <id> pages", () =>
   withWorker({}, async (w) => {
     const { out } = await run(w, ["inbox", "-n", "2"]);
-    assert.match(out, /more: cfmail inbox -n 2 --before wide333333/);
+    assert.match(out, /more: clanker-mail inbox -n 2 --before wide333333/);
     const r2 = await run(w, ["inbox", "-n", "2", "--before", "wide333333"]);
     assert.equal(r2.err, "");
     assert.match(r2.out, /trst444444/);
@@ -309,7 +309,7 @@ test("read --links prints deduped URLs only, still inside the tag", () =>
 test("read --max-chars truncates with a hint", () =>
   withWorker({}, async (w) => {
     const { out } = await run(w, ["read", "wide333333", "--peek", "--max-chars", "10"]);
-    assert.match(out, /\nClick http\n\[… \d+ more chars: cfmail read wide333333 --peek\]/);
+    assert.match(out, /\nClick http\n\[… \d+ more chars: clanker-mail read wide333333 --peek\]/);
   }));
 
 test("read --json: lean keys, cleaned body", () =>
@@ -408,7 +408,7 @@ test("delete sends deleted:true through bulk", () =>
 
 test("send --attach (repeatable) uploads base64 with a guessed type", () =>
   withWorker({ features: ["attachments"] }, async (w) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-test-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-test-"));
     fs.writeFileSync(path.join(dir, "a.pdf"), "%PDF-1");
     fs.writeFileSync(path.join(dir, "b.bin"), Buffer.from([0, 1, 2]));
     const { out, code } = await run(w, [
@@ -434,7 +434,7 @@ test("forward: attachments the Worker can't forward are left out, with a warning
   withWorker({ features: ["forward"], forwardTooLarge: true }, async (w) => {
     const { code, out, err } = await run(w, ["forward", "trst444444", "--to", "a@b.c"]);
     assert.equal(code, 0, err);
-    assert.equal(err, "cfmail: warning: forwarded without the original attachments (original attachments total 99 bytes > 1)\n");
+    assert.equal(err, "clanker-mail: warning: forwarded without the original attachments (original attachments total 99 bytes > 1)\n");
     const sends = mutations(w).filter((r) => r.path === "/api/send").map((r) => r.body.include_attachments);
     assert.deepEqual(sends, [undefined, false]);
     assert.match(out, /^sent sent777777/);
@@ -530,17 +530,17 @@ test("wait: an older Worker without the wait feature is polled, without wait_ms"
 
 // ------------------------------------------------------------ self-update
 
-/** An installed copy (outside any git checkout): bin/cfmail and skills/email/SKILL.md in a temp dir. */
+/** An installed copy (outside any git checkout): bin/clanker-mail and skills/email/SKILL.md in a temp dir. */
 function installCopy() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-install-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-install-"));
   fs.mkdirSync(path.join(dir, "bin"));
   fs.mkdirSync(path.join(dir, "skill"));
-  const cli = path.join(dir, "bin", "cfmail");
+  const cli = path.join(dir, "bin", "clanker-mail");
   const skill = path.join(dir, "skill", "SKILL.md");
   fs.copyFileSync(CLI, cli);
   fs.chmodSync(cli, 0o755);
   fs.writeFileSync(skill, "---\nname: email\n---\nold skill\n");
-  return { dir, cli, skill, env: { CFMAIL_SKILL_DIR: path.join(dir, "skill") }, cleanup: () => fs.rmSync(dir, { recursive: true }) };
+  return { dir, cli, skill, env: { CLANKER_MAIL_SKILL_DIR: path.join(dir, "skill") }, cleanup: () => fs.rmSync(dir, { recursive: true }) };
 }
 
 const NEW_CLI = fs.readFileSync(CLI, "utf8") + "\n// next version\n";
@@ -553,12 +553,12 @@ test("self-update: an installed CLI and skill follow the Worker's versions", asy
       const { out, err, code } = await run(w, ["status", "--json"], { cli: inst.cli, env: inst.env });
       assert.equal(code, 0);
       assert.equal(JSON.parse(out).address, SELF, "stdout stays clean JSON");
-      assert.match(err, /updated cfmail to match the Worker/);
+      assert.match(err, /updated clanker-mail to match the Worker/);
       assert.match(err, /updated skill to match the Worker/);
       assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI);
       assert.equal(fs.statSync(inst.cli).mode & 0o777, 0o755);
       assert.equal(fs.readFileSync(inst.skill, "utf8"), NEW_SKILL);
-      assert.deepEqual(fs.readdirSync(path.dirname(inst.cli)), ["cfmail"], "no temp files left");
+      assert.deepEqual(fs.readdirSync(path.dirname(inst.cli)), ["clanker-mail"], "no temp files left");
       // Next run: already current, so nothing is fetched again.
       const n = w.reqs.length;
       const again = await run(w, ["status"], { cli: inst.cli, env: inst.env });
@@ -577,7 +577,7 @@ test("self-update: refuses content that doesn't match the advertised version", a
       const before = fs.readFileSync(inst.cli, "utf8");
       const { code, err } = await run(w, ["status"], { cli: inst.cli, env: inst.env });
       assert.equal(code, 0, "the command itself still succeeds");
-      assert.match(err, /could not update cfmail: GET \/cli: unexpected content/);
+      assert.match(err, /could not update clanker-mail: GET \/cli: unexpected content/);
       assert.equal(fs.readFileSync(inst.cli, "utf8"), before);
     });
   } finally {
@@ -595,7 +595,7 @@ test("self-update: never writes through a skill dir symlinked into a clone", asy
     fs.writeFileSync(source, "---\nname: email\n---\nsource\n");
     fs.symlinkSync(path.join(clone, "skill", "email"), path.join(inst.dir, "linked"));
     await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
-      const { code } = await run(w, ["status"], { cli: inst.cli, env: { CFMAIL_SKILL_DIR: path.join(inst.dir, "linked") } });
+      const { code } = await run(w, ["status"], { cli: inst.cli, env: { CLANKER_MAIL_SKILL_DIR: path.join(inst.dir, "linked") } });
       assert.equal(code, 0);
       assert.equal(fs.readFileSync(source, "utf8"), "---\nname: email\n---\nsource\n");
       assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI, "the installed CLI still updates");
@@ -610,7 +610,7 @@ test("self-update: never writes through a symlinked command; a dotfiles repo abo
   try {
     fs.mkdirSync(path.join(inst.dir, ".git")); // e.g. $HOME is a dotfiles repo
     fs.mkdirSync(path.join(inst.dir, "links"));
-    const link = path.join(inst.dir, "links", "cfmail");
+    const link = path.join(inst.dir, "links", "clanker-mail");
     fs.symlinkSync(inst.cli, link);
     await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
       await run(w, ["status"], { cli: link, env: inst.env });
@@ -624,15 +624,15 @@ test("self-update: never writes through a symlinked command; a dotfiles repo abo
   }
 });
 
-test("self-update: off with CFMAIL_NO_UPDATE, and never touches a git checkout", async () => {
+test("self-update: off with CLANKER_MAIL_NO_UPDATE, and never touches a git checkout", async () => {
   const inst = installCopy();
   const repoCli = fs.readFileSync(CLI, "utf8");
   try {
     await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
-      const off = await run(w, ["status"], { cli: inst.cli, env: { ...inst.env, CFMAIL_NO_UPDATE: "1" } });
+      const off = await run(w, ["status"], { cli: inst.cli, env: { ...inst.env, CLANKER_MAIL_NO_UPDATE: "1" } });
       assert.equal(off.err, "");
       assert.notEqual(fs.readFileSync(inst.cli, "utf8"), NEW_CLI);
-      const dev = await run(w, ["status"]); // the repo's own cli/cfmail
+      const dev = await run(w, ["status"]); // the repo's own cli/clanker-mail
       assert.equal(dev.code, 0);
       assert.equal(fs.readFileSync(CLI, "utf8"), repoCli);
       assert.ok(!w.reqs.some((r) => r.path === "/cli"), "nothing downloaded");
@@ -642,7 +642,7 @@ test("self-update: off with CFMAIL_NO_UPDATE, and never touches a git checkout",
   }
 });
 
-const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-save-"));
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-save-"));
 
 test("read --save: a directory gets <date>-<subject>-<id>.eml, peeked, and only the path is printed", () =>
   withWorker({}, async (w) => {
@@ -714,7 +714,7 @@ test("read --save --html produces self-contained HTML with header banner, CSP, a
     assert.doesNotMatch(html, /img-src data: https:/);
     assert.match(html, /<x-meta /);
     assert.match(html, /<x-link /);
-    assert.match(html, /<!-- <body> -->[\s\S]*<body>\n<div data-cfmail-header/, "banner injected after real <body>, not inside comment");
+    assert.match(html, /<!-- <body> -->[\s\S]*<body>\n<div data-clanker-mail-header/, "banner injected after real <body>, not inside comment");
     assert.match(html, /Invoice #42/);
     assert.ok(html.includes(`data:image/png;base64,${TINY_PNG.toString("base64")}`), "raster cid: image inlined");
     assert.ok(!html.includes("cid:logo@shop.example"));
@@ -731,13 +731,13 @@ test("read --save --html produces self-contained HTML with header banner, CSP, a
     assert.match(rFrag.out, /untrusted sender: saved HTML contains untrusted data/);
     const fragHtml = fs.readFileSync(rFrag.out.match(/^saved (\S+)/)[1], "utf8");
     const cspIdx = fragHtml.indexOf('http-equiv="Content-Security-Policy"');
-    const divIdx = fragHtml.indexOf("<div data-cfmail-header");
+    const divIdx = fragHtml.indexOf("<div data-clanker-mail-header");
     assert.ok(cspIdx >= 0 && divIdx > cspIdx, "CSP meta must appear before header <div> in body-less HTML");
 
     const rTxt = await run(w, ["read", "txt2222222", "--save", dir, "--html"]);
     assert.equal(rTxt.code, 0);
     const txtHtml = fs.readFileSync(rTxt.out.match(/^saved (\S+)/)[1], "utf8");
-    assert.match(txtHtml, /data-cfmail-header/);
+    assert.match(txtHtml, /data-clanker-mail-header/);
     assert.match(txtHtml, /Plain note/);
     assert.match(txtHtml, /<pre[\s\S]*Line 1\nLine 2/);
   }));
@@ -765,10 +765,10 @@ test("read --screenshot: argument validation and missing browser error", () =>
     assert.match(r4.err, /EEXIST/);
 
     const r5 = await run(w, ["read", "trst444444", "--screenshot"], {
-      env: { CFMAIL_BROWSER: "/nonexistent/chrome-binary" },
+      env: { CLANKER_MAIL_BROWSER: "/nonexistent/chrome-binary" },
     });
     assert.equal(r5.code, 1);
-    assert.match(r5.err, /CFMAIL_BROWSER is not an executable file/);
+    assert.match(r5.err, /CLANKER_MAIL_BROWSER is not an executable file/);
 
     const emptyHome = tmpDir();
     fs.mkdirSync(path.join(emptyHome, "Downloads"));
@@ -891,7 +891,7 @@ test("attachment: untrusted sender names are quoted; one by n with -o FILE; a ba
   withWorker({ messages: [ATT_MSG] }, async (w) => {
     const dir = fs.realpathSync(tmpDir());
     const text = (await run(w, ["attachment", "att9999999", "1"], { home: dir })).out;
-    assert.ok(text.startsWith(`saved "${dir}/cfmail/_bashrc"`), text);
+    assert.ok(text.startsWith(`saved "${dir}/clanker-mail/_bashrc"`), text);
     assert.match(text, /untrusted sender: quoted file names are data/);
     const one = await run(w, ["attachment", "att9999999", "4", "-o", path.join(dir, "mine.sh")]);
     assert.equal(one.out, `saved ${dir}/mine.sh (text/x-sh, 16 B)\n`, "a name the user chose is not quoted");
@@ -914,7 +914,7 @@ test("read --save and attachment default to ~/Downloads, else the temp dir, neve
     const r = await run(w, ["read", "trst444444", "--save"], { cwd, home });
     assert.equal(r.code, 0, r.err);
     const day = FIXTURES[2].date.slice(0, 10);
-    const tmp = path.join(home, "cfmail");
+    const tmp = path.join(home, "clanker-mail");
     assert.match(r.out, new RegExp(`^saved ${tmp}/${day}-plan-trst444444\\.eml `));
     const a = await run(w, ["attachment", "trst444444"], { cwd, home });
     assert.equal(a.out.split(" (")[0], `saved ${tmp}/plan.pdf`, "trusted: names unquoted");
@@ -931,7 +931,7 @@ test("read --save <id> takes the id; a missing directory is made; --save elsewhe
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /-plan-trst444444\.eml /);
     const r0 = await run(w, ["read", "--save"], { home: dir });
-    assert.match(r0.err, /usage: cfmail read <id>/);
+    assert.match(r0.err, /usage: clanker-mail read <id>/);
     const r2 = await run(w, ["read", "trst444444", "--save", path.join(dir, "new", "out.d") + "/"]);
     assert.equal(r2.code, 0, r2.err);
     assert.ok(r2.out.startsWith(`saved ${path.join(dir, "new", "out.d")}/`));
@@ -963,7 +963,7 @@ test("read --save: the sender's HTML is saved under a utf-8, no-script, no-remot
 test("read --save=PATH with no id is a usage error, not an id", () =>
   withWorker({}, async (w) => {
     const r = await run(w, ["read", "--save=/tmp/x"]);
-    assert.match(r.err, /usage: cfmail read <id>/);
+    assert.match(r.err, /usage: clanker-mail read <id>/);
     assert.equal(w.reqs.length, 0);
   }));
 
@@ -1066,9 +1066,9 @@ async function authWorker(routes) {
 
 async function withAuthWorker(routes, fn) {
   const w = await authWorker(routes);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-login-"));
-  const cfg = path.join(dir, "cfmail", "config.json");
-  const go = (args, o = {}) => run(w, args, { ...o, env: { CFMAIL_URL: "", CFMAIL_TOKEN: "", XDG_CONFIG_HOME: dir, ...o.env } });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-login-"));
+  const cfg = path.join(dir, "clanker-mail", "config.json");
+  const go = (args, o = {}) => run(w, args, { ...o, env: { CLANKER_MAIL_URL: "", CLANKER_MAIL_TOKEN: "", XDG_CONFIG_HOME: dir, ...o.env } });
   const readCfg = () => JSON.parse(fs.readFileSync(cfg, "utf8"));
   const writeCfg = (c) => (fs.mkdirSync(path.dirname(cfg), { recursive: true }), fs.writeFileSync(cfg, JSON.stringify(c)));
   try {
@@ -1080,7 +1080,7 @@ async function withAuthWorker(routes, fn) {
 }
 
 const START = { code: "K7QF-2M9X", poll_secret: "cfp_secret", address: SELF, device_name: "box", expires_at: new Date(Date.now() + 600_000).toISOString(), interval_ms: 20 };
-const APPROVED = { status: "approved", device_id: "dev2345678", device_name: "box", token: "cfm_devtoken", approved_by: "boss@corp.example", address: SELF };
+const APPROVED = { status: "approved", device_id: "dev2345678", device_name: "box", token: "cm_devtoken", approved_by: "boss@corp.example", address: SELF };
 
 test("login: prints the code to email, polls until approved, writes a private config", () =>
   withAuthWorker({
@@ -1096,7 +1096,7 @@ test("login: prints the code to email, polls until approved, writes a private co
     assert.deepEqual(w.reqs[0].body, { name: "box" });
     assert.equal(w.reqs[0].auth, undefined);
     assert.ok(w.reqs.filter((r) => r.path === "/pair/poll").every((r) => r.body.poll_secret === "cfp_secret"));
-    assert.deepEqual(readCfg(), { url: w.url, token: "cfm_devtoken", device_id: "dev2345678", device_name: "box" });
+    assert.deepEqual(readCfg(), { url: w.url, token: "cm_devtoken", device_id: "dev2345678", device_name: "box" });
     assert.equal(fs.statSync(cfg).mode & 0o777, 0o600);
   }));
 
@@ -1118,7 +1118,7 @@ test("login: a Worker that offers max_wait_ms holds the poll open and logs in th
     const polls = w.reqs.filter((x) => x.path === "/pair/poll");
     assert.equal(polls.length, 1);
     assert.deepEqual(polls[0].body, { poll_secret: "cfp_secret", wait_ms: 60_000 });
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   });
 });
 
@@ -1156,13 +1156,13 @@ test("login again revokes this machine's previous device token", () =>
     "POST /pair/poll": [200, APPROVED],
     "DELETE /api/devices/self": [200, { revoked: "devOLD0000", self: true }],
   }, async ({ w, go, readCfg, writeCfg }) => {
-    writeCfg({ url: w.url, token: "cfm_oldtoken", device_id: "devOLD0000", device_name: "box" });
+    writeCfg({ url: w.url, token: "cm_oldtoken", device_id: "devOLD0000", device_name: "box" });
     const { out, err, code } = await go(["login"]);
     assert.equal(code, 0, err);
     const del = w.reqs.find((r) => r.method === "DELETE");
-    assert.equal(del.auth, "Bearer cfm_oldtoken");
+    assert.equal(del.auth, "Bearer cm_oldtoken");
     assert.match(out, /Revoked this machine's previous token \(devOLD0000\)/);
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   }));
 
 test("login keeps polling through a server error", () =>
@@ -1172,7 +1172,7 @@ test("login keeps polling through a server error", () =>
   }, async ({ w, go, readCfg }) => {
     const { err, code } = await go(["login", "--url", w.url]);
     assert.equal(code, 0, err);
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   }));
 
 test("login gives up after repeated server errors, with the server's message", () =>
@@ -1208,23 +1208,23 @@ test("login: email login turned off is explained", () =>
   }));
 
 test("login --token-stdin exchanges the admin token for a device token, without email", () =>
-  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cfm_devtoken" }] }, async ({ w, go, readCfg }) => {
+  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cm_devtoken" }] }, async ({ w, go, readCfg }) => {
     const { out, err, code } = await go(["login", "--url", w.url, "--name", "box", "--token-stdin"], { input: "admin-token-0123456789\n" });
     assert.equal(code, 0, err);
     assert.equal(w.reqs.length, 1);
     assert.equal(w.reqs[0].auth, "Bearer admin-token-0123456789");
     assert.match(out, /device "box" \(dev2345678\)\./);
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   }));
 
 test("login replaces a shared token already in the config with a device token", () =>
-  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cfm_devtoken" }] }, async ({ w, go, readCfg, writeCfg }) => {
+  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cm_devtoken" }] }, async ({ w, go, readCfg, writeCfg }) => {
     writeCfg({ url: w.url, token: "old-shared-token-0123456789" });
     const { out, code } = await go(["login"]);
     assert.equal(code, 0);
     assert.equal(w.reqs[0].auth, "Bearer old-shared-token-0123456789");
     assert.match(out, /replacing the shared token/);
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   }));
 
 test("login falls back to email when the config's shared token is refused", () =>
@@ -1237,7 +1237,7 @@ test("login falls back to email when the config's shared token is refused", () =
     const { err, code } = await go(["login"]);
     assert.equal(code, 0, err);
     assert.match(err, /was refused/);
-    assert.equal(readCfg().token, "cfm_devtoken");
+    assert.equal(readCfg().token, "cm_devtoken");
   }));
 
 test("login --token against a Worker without device tokens saves the admin token itself", () =>
@@ -1250,19 +1250,19 @@ test("login --token against a Worker without device tokens saves the admin token
 
 test("login --token with a wrong token fails and keeps the config", () =>
   withAuthWorker({ "POST /api/devices": [401, { error: "unauthorized" }] }, async ({ w, go, readCfg, writeCfg }) => {
-    writeCfg({ url: w.url, token: "cfm_keepme" });
+    writeCfg({ url: w.url, token: "cm_keepme" });
     const { err, code } = await go(["login", "--token=wrong"]);
     assert.equal(code, 1);
     assert.match(err, /refused the admin token/);
-    assert.equal(readCfg().token, "cfm_keepme");
+    assert.equal(readCfg().token, "cm_keepme");
   }));
 
 test("logout revokes this device and removes its token, keeping the URL", () =>
   withAuthWorker({ "DELETE /api/devices/self": [200, { revoked: "dev2345678", self: true }] }, async ({ w, go, readCfg, writeCfg }) => {
-    writeCfg({ url: w.url, token: "cfm_devtoken", device_id: "dev2345678", device_name: "box" });
+    writeCfg({ url: w.url, token: "cm_devtoken", device_id: "dev2345678", device_name: "box" });
     const { out, code } = await go(["logout"]);
     assert.equal(code, 0);
-    assert.equal(w.reqs[0].auth, "Bearer cfm_devtoken");
+    assert.equal(w.reqs[0].auth, "Bearer cm_devtoken");
     assert.match(out, /Revoked this machine's token/);
     assert.deepEqual(readCfg(), { url: w.url });
   }));
@@ -1277,7 +1277,7 @@ test("devices lists and revokes; a revoked token gets a login hint", () =>
     "DELETE /api/devices/dev3456789": [200, { revoked: "dev3456789" }],
     "DELETE /api/devices/dev4567892": [401, { error: "unauthorized" }],
   }, async ({ w, go }) => {
-    const env = { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_devtoken" };
+    const env = { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_devtoken" };
     const list = await go(["devices"], { env });
     assert.equal(list.code, 0, list.err);
     assert.match(list.out, /^\* dev2345678 box +added .*approved by boss@corp\.example, used /m);
@@ -1287,14 +1287,14 @@ test("devices lists and revokes; a revoked token gets a login hint", () =>
     assert.equal(rv.out.trim(), "revoked: dev3456789");
     const bad = await go(["devices", "revoke", "dev4567892"], { env });
     assert.equal(bad.code, 1);
-    assert.match(bad.err, /revoked or is unknown; run `cfmail login`/);
+    assert.match(bad.err, /revoked or is unknown; run `clanker-mail login`/);
   }));
 
-test("not configured points at cfmail login", () =>
+test("not configured points at clanker-mail login", () =>
   withAuthWorker({}, async ({ go }) => {
     const { err, code } = await go(["inbox"]);
     assert.equal(code, 2);
-    assert.match(err, /run `cfmail login --url/);
+    assert.match(err, /run `clanker-mail login --url/);
   }));
 
 // ------------------------------------------------------------ setup-check
@@ -1306,7 +1306,7 @@ const LINKS = {
   plans: "https://dash.cloudflare.com/?to=/:account/workers/plans",
 };
 const CHECK = {
-  id: "chk2345678", to: "boss@corp.example", from: SELF, subject: "agent-mail setup check K7QF-2M9X",
+  id: "chk2345678", to: "boss@corp.example", from: SELF, subject: "clanker-mail setup check K7QF-2M9X",
   status: "waiting", interval_ms: 20, links: LINKS,
 };
 const STATUS_OK = [200, { address: SELF, api_version: 4, features: ["devices", "setup-check"] }];
@@ -1314,7 +1314,7 @@ const STATUS_OK = [200, { address: SELF, api_version: 4, features: ["devices", "
 async function setupCheckRun(routes, args = []) {
   let result;
   await withAuthWorker({ "GET /api/status": STATUS_OK, ...routes }, async ({ w, go }) => {
-    result = { ...(await go(["setup-check", ...args], { env: { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_tok" } })), reqs: w.reqs };
+    result = { ...(await go(["setup-check", ...args], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } })), reqs: w.reqs };
   });
   return result;
 }
@@ -1329,7 +1329,7 @@ test("setup-check: sends, waits for the reply, and ticks off every step", async 
   }, ["--to", "boss@corp.example"]);
   assert.equal(code, 0, err);
   assert.deepEqual(reqs.find((r) => r.method === "POST").body, { to: "boss@corp.example" });
-  assert.match(out, /✓ Sending +sent "agent-mail setup check K7QF-2M9X" from claude@agent\.example\.com to boss@corp\.example/);
+  assert.match(out, /✓ Sending +sent "clanker-mail setup check K7QF-2M9X" from claude@agent\.example\.com to boss@corp\.example/);
   assert.match(out, /✓ Receiving your reply reached the Worker/);
   assert.match(out, /✓ Trust +DMARC passed/);
   assert.match(out, /All set/);
@@ -1389,11 +1389,11 @@ test("setup-check needs a Worker that has it", async () => {
   assert.match(err, /too old for setup-check; redeploy/);
 });
 
-/** Spawn `cfmail ui --port 0 --no-open ...` and wait until it prints its local URL. */
+/** Spawn `clanker-mail ui --port 0 --no-open ...` and wait until it prints its local URL. */
 function startUi(args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, "ui", "--port", "0", "--no-open", ...args], {
-      env: { ...process.env, CFMAIL_NO_UPDATE: "1", ...env },
+      env: { ...process.env, CLANKER_MAIL_NO_UPDATE: "1", ...env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -1401,7 +1401,7 @@ function startUi(args, env) {
     let settled = false;
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      done(reject, new Error(`cfmail ui timed out starting: ${err || out}`));
+      done(reject, new Error(`clanker-mail ui timed out starting: ${err || out}`));
     }, 5000);
     const done = (fn, val) => { if (!settled) { settled = true; clearTimeout(timer); fn(val); } };
     const close = () => new Promise((r) => {
@@ -1415,7 +1415,7 @@ function startUi(args, env) {
       if (m) done(resolve, { url: m[0], port: Number(m[1]), close, output: () => out });
     });
     child.stderr.on("data", (d) => { err += d; });
-    child.once("exit", (code) => done(reject, new Error(`cfmail ui exited early (${code}): ${err || out}`)));
+    child.once("exit", (code) => done(reject, new Error(`clanker-mail ui exited early (${code}): ${err || out}`)));
   });
 }
 
@@ -1434,8 +1434,8 @@ function rawHttp(port, { method = "GET", path: p = "/", headers = {}, body } = {
 
 test("ui: serves built-in HTML and proxies /api/* with the configured bearer token", async () => {
   await withWorker({}, async (w) => {
-    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-xdg-"));
-    const ui = await startUi([], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: xdg });
+    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-ui-xdg-"));
+    const ui = await startUi([], { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_uitok", XDG_CONFIG_HOME: xdg });
     try {
       const page = await fetch(ui.url + "/");
       assert.equal(page.status, 200);
@@ -1444,7 +1444,7 @@ test("ui: serves built-in HTML and proxies /api/* with the configured bearer tok
       assert.equal(page.headers.get("x-content-type-options"), "nosniff");
       assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
       const html = await page.text();
-      assert.match(html, /<title>cfmail<\/title>/);
+      assert.match(html, /<title>clanker-mail<\/title>/);
       assert.match(html, /sandbox/);
 
       const head = await fetch(ui.url + "/", { method: "HEAD" });
@@ -1455,7 +1455,7 @@ test("ui: serves built-in HTML and proxies /api/* with the configured bearer tok
       assert.equal(st.status, 200);
       assert.equal(st.headers.get("x-content-type-options"), "nosniff");
       assert.equal((await st.json()).address, SELF);
-      assert.equal(w.reqs.find((r) => r.path === "/api/status").auth, "Bearer cfm_uitok");
+      assert.equal(w.reqs.find((r) => r.path === "/api/status").auth, "Bearer cm_uitok");
 
       const sent = await fetch(ui.url + "/api/send", {
         method: "POST",
@@ -1479,8 +1479,8 @@ test("ui: serves built-in HTML and proxies /api/* with the configured bearer tok
 
 test("ui: blocks bad Host headers and cross-origin /api/* requests", async () => {
   await withWorker({}, async (w) => {
-    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-sec-"));
-    const ui = await startUi([], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: xdg });
+    const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-ui-sec-"));
+    const ui = await startUi([], { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_uitok", XDG_CONFIG_HOME: xdg });
     try {
       const badHost = await rawHttp(ui.port, { path: "/api/status", headers: { host: "evil.example:4123" } });
       assert.equal(badHost.status, 403);
@@ -1549,13 +1549,13 @@ test("ui: blocks bad Host headers and cross-origin /api/* requests", async () =>
   });
 });
 
-test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/cfmail/ui", async () => {
-  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-eject-"));
-  const env = { XDG_CONFIG_HOME: xdg, CFMAIL_NO_UPDATE: "1" };
+test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/clanker-mail/ui", async () => {
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-ui-eject-"));
+  const env = { XDG_CONFIG_HOME: xdg, CLANKER_MAIL_NO_UPDATE: "1" };
   try {
     const first = await run({ url: "" }, ["ui", "--eject"], { env });
     assert.equal(first.code, 0, first.err);
-    const uiDir = path.join(xdg, "cfmail", "ui");
+    const uiDir = path.join(xdg, "clanker-mail", "ui");
     assert.ok(fs.existsSync(path.join(uiDir, "index.html")));
     assert.ok(fs.existsSync(path.join(uiDir, "API.md")));
 
@@ -1569,7 +1569,7 @@ test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/cfmai
     fs.writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><h1>My Custom Mail</h1>");
 
     await withWorker({}, async (w) => {
-      const custom = await startUi([], { ...env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+      const custom = await startUi([], { ...env, CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_uitok" });
       try {
         const res = await fetch(custom.url + "/");
         assert.equal(await res.text(), "<!doctype html><h1>My Custom Mail</h1>");
@@ -1577,10 +1577,10 @@ test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/cfmai
         await custom.close();
       }
 
-      const builtin = await startUi(["--builtin"], { ...env, CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+      const builtin = await startUi(["--builtin"], { ...env, CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_uitok" });
       try {
         const res = await fetch(builtin.url + "/");
-        assert.match(await res.text(), /<title>cfmail<\/title>/);
+        assert.match(await res.text(), /<title>clanker-mail<\/title>/);
       } finally {
         await builtin.close();
       }
@@ -1591,7 +1591,7 @@ test("ui: --eject writes index.html + API.md and auto-loads from ~/.config/cfmai
 });
 
 test("ui: serves an explicit directory with SPA fallback and blocks symlink escape", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-dir-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-ui-dir-"));
   const dir = path.join(root, "app");
   fs.mkdirSync(dir);
   fs.writeFileSync(path.join(root, "secret.txt"), "top-secret");
@@ -1600,7 +1600,7 @@ test("ui: serves an explicit directory with SPA fallback and blocks symlink esca
   fs.symlinkSync(path.join(root, "secret.txt"), path.join(dir, "escape.txt"));
 
   await withWorker({}, async (w) => {
-    const ui = await startUi([dir], { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_uitok" });
+    const ui = await startUi([dir], { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_uitok" });
     try {
       const js = await fetch(ui.url + "/app.js");
       assert.equal(js.status, 200);
@@ -1624,7 +1624,7 @@ test("ui: serves an explicit directory with SPA fallback and blocks symlink esca
 });
 
 test("ui: validates options, refuses symlink overwrites on --eject, and returns 502 on upstream failure", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-ui-edge-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-ui-edge-"));
   try {
     const badPort = await run({ url: "http://127.0.0.1:1" }, ["ui", "--port", "", "--no-open"]);
     assert.equal(badPort.code, 1);
@@ -1643,7 +1643,7 @@ test("ui: validates options, refuses symlink overwrites on --eject, and returns 
     assert.match(sym.err, /refusing to overwrite symlink/);
     assert.equal(fs.readFileSync(path.join(tmp, "victim.txt"), "utf8"), "keep");
 
-    const ui = await startUi([], { CFMAIL_URL: "http://127.0.0.1:1", CFMAIL_TOKEN: "cfm_uitok", XDG_CONFIG_HOME: tmp });
+    const ui = await startUi([], { CLANKER_MAIL_URL: "http://127.0.0.1:1", CLANKER_MAIL_TOKEN: "cm_uitok", XDG_CONFIG_HOME: tmp });
     try {
       const res = await fetch(ui.url + "/api/status");
       assert.equal(res.status, 502);

@@ -1,4 +1,4 @@
-# Multiple addresses in agent-mail
+# Multiple addresses in clanker-mail
 
 Status (2026-12-06): **implemented** as "addresses, not mailboxes". A fuller per-agent *mailbox* design was built first, then dropped by the owner as too complicated (a new concept, a column and migration, a selector with three sources, `*`, a `mailboxes` command, per-mailbox quotas). Its design doc and code are on branch `worn-alder-mailboxes`.
 
@@ -12,7 +12,7 @@ Status (2026-12-06): **implemented** as "addresses, not mailboxes". A fuller per
 
 ## Given up, for now
 
-- **A per-agent default view and send quota.** Every agent sees the whole inbox, and one agent can use up the shared `DAILY_SEND_LIMIT`. If several agents share a deployment, the next step is an optional `CFMAIL_ADDRESS` (a default for `--to` and `--as`); the mailbox design is the fuller option.
+- **A per-agent default view and send quota.** Every agent sees the whole inbox, and one agent can use up the shared `DAILY_SEND_LIMIT`. If several agents share a deployment, the next step is an optional `CLANKER_MAIL_ADDRESS` (a default for `--to` and `--as`); the mailbox design is the fuller option.
 - **One copy per message.** Mail sent to two of our addresses is stored once per address (inbound dedup is per message id *and* delivered address), so it shows twice in the inbox. That keeps `--to` and reply-from-address right for each copy.
 - **More than one domain per deployment.** Use a separate Worker for another domain.
 

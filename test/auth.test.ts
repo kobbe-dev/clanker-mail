@@ -61,7 +61,7 @@ describe("email login (pairing)", () => {
 
     const p = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
     expect(p.status).toBe("approved");
-    expect(p.token).toMatch(/^cfm_/);
+    expect(p.token).toMatch(/^cm_/);
     expect(p.device_name).toBe("laptop");
     expect(p.approved_by).toBe("boss@example.org");
 
@@ -88,7 +88,7 @@ describe("email login (pairing)", () => {
     expect(sent[0].to).toEqual(["boss@example.org"]);
     expect(sent[0].subject).toBe("New machine logged in to claude@agent.example.com");
     expect(sent[0].text).toContain("laptop");
-    expect(sent[0].text).toContain(`cfmail devices revoke ${p.device_id}`);
+    expect(sent[0].text).toContain(`clanker-mail devices revoke ${p.device_id}`);
     expect(sent[0].text).toContain("an email from boss@example.org");
     expect(sent[0].text).toContain("Network:     198.51.100.7");
     expect(await db(e).first("SELECT id FROM messages WHERE direction = 'out'")).toBeNull(); // not the agent's mail
@@ -99,12 +99,12 @@ describe("email login (pairing)", () => {
     await approve(broken, s2.code);
     const p2 = await post(broken, "/pair/poll", { poll_secret: s2.poll_secret });
     expect(p2.status).toBe("approved");
-    expect(p2.token).toMatch(/^cfm_/);
+    expect(p2.token).toMatch(/^cm_/);
   });
 
-  it("accepts 'cfmail CODE' as the subject", async () => {
+  it("accepts 'clanker-mail CODE' as the subject", async () => {
     const s = await post(env, "/pair/start", {});
-    await approve(env, `cfmail ${s.code}`);
+    await approve(env, `clanker-mail ${s.code}`);
     expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("approved");
   });
 
@@ -152,7 +152,7 @@ describe("email login (pairing)", () => {
     }
     const p = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
     expect(p.status).toBe("approved");
-    expect(p.token).toMatch(/^cfm_/);
+    expect(p.token).toMatch(/^cm_/);
     expect((await db(env).first<any>("SELECT COUNT(*) AS n FROM devices")).n).toBe(1);
     expect((await api(env, "GET", "/api/status", undefined, p.token)).status).toBe(200);
   });
@@ -229,7 +229,7 @@ describe("devices", () => {
   it("the admin token mints devices; a device can't", async () => {
     const d = await mint("ci");
     expect(d.__status).toBe(201);
-    expect(d.token).toMatch(/^cfm_/);
+    expect(d.token).toMatch(/^cm_/);
     const r = await api(env, "POST", "/api/devices", { name: "more" }, d.token);
     expect(r.status).toBe(403);
     expect((await r.json() as any).code).toBe("ADMIN_ONLY");

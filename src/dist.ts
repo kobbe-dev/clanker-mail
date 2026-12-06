@@ -1,6 +1,6 @@
 // The Worker serves the CLI, the skill and the installer that were bundled with it at deploy time,
 // so a machine's CLI can update itself to exactly match the deployed Worker.
-import CLI from "../cli/cfmail";
+import CLI from "../cli/clanker-mail";
 import SKILL from "../skill/email/SKILL.md";
 import INSTALL from "../install.sh";
 
@@ -19,7 +19,7 @@ export function bundleVersions(): Promise<{ cli: string; skill: string }> {
 
 /** install.sh with this Worker's URL filled in, so it downloads from here and logs in to this Worker. */
 export function installScript(origin: string): string {
-  return INSTALL.replaceAll("__CFMAIL_WORKER_URL__", origin);
+  return INSTALL.replaceAll("__CLANKER_MAIL_WORKER_URL__", origin);
 }
 
 /**
@@ -66,7 +66,7 @@ export function setupPage(origin: string, checks: { label: string; ok: boolean; 
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>agent-mail</title>
+<title>clanker-mail</title>
 <style>
 :root { --bg:#fbfaf8; --fg:#1d1b18; --muted:#6b665e; --line:#e4e0d9; --code:#f1eee9; --ok:#2f7d4f; --todo:#b25e09; }
 @media (prefers-color-scheme: dark) { :root { --bg:#161513; --fg:#ece9e4; --muted:#9a948a; --line:#2c2a26; --code:#211f1c; --ok:#6cc58f; --todo:#f0a54a; } }
@@ -90,11 +90,11 @@ a.go { font-size:14px; font-weight:600; margin-left:6px; white-space:nowrap; }
 </head>
 <body>
 <main>
-<h1>agent-mail is running</h1>
+<h1>clanker-mail is running</h1>
 <p class="sub">${ready ? "Configured. Install the CLI on any machine:" : "A few settings are still missing."}</p>
 <h2>Install the CLI and Claude Code skill</h2>
 <pre><code>curl -fsSL ${esc(origin)}/install | sh</code></pre>
-<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. It runs <code>cfmail login</code>: you approve the machine by emailing it a code from one of your access emails. The CLI keeps itself in step with this Worker.</p>
+<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. It runs <code>clanker-mail login</code>: you approve the machine by emailing it a code from one of your access emails. The CLI keeps itself in step with this Worker.</p>
 <h2>Settings</h2>
 <ul>${rows}</ul>
 <h2>In the Cloudflare dashboard</h2>
@@ -104,7 +104,7 @@ a.go { font-size:14px; font-weight:600; margin-left:6px; white-space:nowrap; }
 <li><span class="mark">2</span><div><b>Receiving</b> ${go(DASHBOARD.routing, "Email Routing")}<p>Select the zone (your apex domain), then:</p>
 <p><b>Agent email on the apex</b> (<code>claude@example.com</code>): <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → ${worker}, so every address on the domain gets mail.</p>
 <p><b>On a subdomain</b> (<code>claude@agent.example.com</code>): catch-all only works on the apex. Under <b>Settings → Subdomains</b> add the subdomain, then <b>Routing Rules → Create address</b> for your agent email → <b>Send to a Worker</b> → ${worker}. Each other address needs its own rule. Turn on <b>Settings → Subaddressing</b> for <code>+tag</code> addresses.</p></div></li>
-<li><span class="mark">3</span><div><b>Check both</b><p>Once the CLI is installed, run <code>cfmail setup-check</code>. The Worker mails one of your access emails; reply to it, and the CLI ticks off sending, receiving and the trust check, or says which step to fix.</p></div></li>
+<li><span class="mark">3</span><div><b>Check both</b><p>Once the CLI is installed, run <code>clanker-mail setup-check</code>. The Worker mails one of your access emails; reply to it, and the CLI ticks off sending, receiving and the trust check, or says which step to fix.</p></div></li>
 </ul>
 <p class="sub" style="margin-top:16px;font-size:14px">Uptime checks: <code>/health</code>.</p>
 </main>

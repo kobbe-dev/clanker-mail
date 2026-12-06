@@ -1,5 +1,5 @@
 // Text modules bundled by the "rules" in wrangler.jsonc.
-declare module "*/cli/cfmail" {
+declare module "*/cli/clanker-mail" {
   const text: string;
   export default text;
 }

@@ -38,21 +38,21 @@ describe("setup page deep links", () => {
     const { env } = makeEnv({ AGENT_EMAIL: "claude@agent.mydomain.dev" });
     // The page must render without touching the mailbox.
     const noDb = { ...env, MAILBOX: new Proxy({}, { get: () => { throw new Error("mailbox read on the public page"); } }) } as unknown as Env;
-    const res = await worker.fetch(new Request("https://agent-mail.someone.workers.dev/"), noDb);
+    const res = await worker.fetch(new Request("https://clanker-mail.someone.workers.dev/"), noDb);
     const html = await res.text();
     expect(res.status).toBe(200);
     expect(html).toContain(`href="${DASH}sending"`);
     expect(html).toContain(`href="${DASH}routing"`);
-    expect(html).toContain("<code>agent-mail</code> (this Worker)");
+    expect(html).toContain("<code>clanker-mail</code> (this Worker)");
     expect(html).toContain("catch-all only works on the apex");
-    expect(html).toContain("cfmail setup-check");
+    expect(html).toContain("clanker-mail setup-check");
     expect(html).not.toContain("mydomain.dev");
   });
 
   it("doesn't guess the Worker's name from a preview URL", async () => {
     const { env } = makeEnv();
-    const html = await (await worker.fetch(new Request("https://abcd1234-agent-mail.someone.workers.dev/"), env)).text();
-    expect(html).not.toContain("<code>abcd1234-agent-mail</code>");
+    const html = await (await worker.fetch(new Request("https://abcd1234-clanker-mail.someone.workers.dev/"), env)).text();
+    expect(html).not.toContain("<code>abcd1234-clanker-mail</code>");
     expect(html).toContain("→ this Worker.");
   });
 
@@ -89,7 +89,7 @@ describe("setup check", () => {
     const code = c.subject.match(/setup check (\S+)$/)[1];
     expect((await latest(env, "out")).id).toBe(c.sent_id); // in sent, and on the quota
 
-    await reply(env, "boss@example.org", `Re: agent-mail setup check ${code}`);
+    await reply(env, "boss@example.org", `Re: clanker-mail setup check ${code}`);
     expect(await latest(env)).toBeNull(); // consumed
     const v = await apiJson(env, "GET", `/api/setup-check/${c.id}`);
     expect(v).toMatchObject({ status: "replied", reply: { dmarc: "pass", trusted: true } });
@@ -113,7 +113,7 @@ describe("setup check", () => {
   it("records a reply that failed DMARC as untrusted", async () => {
     const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
     const code = c.subject.match(/setup check (\S+)$/)[1];
-    await reply(env, "boss@example.org", `Re: agent-mail setup check ${code}`, { dmarc: false });
+    await reply(env, "boss@example.org", `Re: clanker-mail setup check ${code}`, { dmarc: false });
     expect(await apiJson(env, "GET", `/api/setup-check/${c.id}`)).toMatchObject({
       status: "replied",
       reply: { dmarc: "fail", trusted: false },
@@ -123,7 +123,7 @@ describe("setup check", () => {
   it("ignores the code from another address: that mail is stored as usual", async () => {
     const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
     const code = c.subject.match(/setup check (\S+)$/)[1];
-    await reply(env, "someone@trusted.example", `Re: agent-mail setup check ${code}`);
+    await reply(env, "someone@trusted.example", `Re: clanker-mail setup check ${code}`);
     expect((await latest(env)).from_addr).toBe("someone@trusted.example");
     expect((await apiJson(env, "GET", `/api/setup-check/${c.id}`)).status).toBe("waiting");
   });

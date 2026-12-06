@@ -157,7 +157,7 @@ const MIGRATIONS = [
   CREATE UNIQUE INDEX idx_messages_dedupe ON messages (message_id, envelope_to)
     WHERE direction = 'in' AND message_id IS NOT NULL;
 
-  -- One row per paired machine (cfmail login). Only the SHA-256 of its token is stored; revoking deletes the row.
+  -- One row per paired machine (clanker-mail login). Only the SHA-256 of its token is stored; revoking deletes the row.
   CREATE TABLE devices (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL,
@@ -167,7 +167,7 @@ const MIGRATIONS = [
     approved_by     TEXT NOT NULL                -- the trusted address that emailed the code, or 'admin-token'
   );
 
-  -- A cfmail login waiting for its code to arrive by email from a trusted sender.
+  -- A clanker-mail login waiting for its code to arrive by email from a trusted sender.
   CREATE TABLE pairings (
     id              TEXT PRIMARY KEY,
     code            TEXT NOT NULL UNIQUE,        -- 8 chars, no dash, uppercase
@@ -181,7 +181,7 @@ const MIGRATIONS = [
   );
   CREATE INDEX idx_pairings_expires ON pairings (expires_at);`,
 
-  // cfmail setup-check: a test mail to one of your trusted addresses, and whether your reply came back.
+  // clanker-mail setup-check: a test mail to one of your trusted addresses, and whether your reply came back.
   `CREATE TABLE setup_checks (
     id              TEXT PRIMARY KEY,
     code            TEXT NOT NULL UNIQUE,        -- 8 chars in the test mail's subject; the reply carries it back
@@ -197,7 +197,7 @@ const MIGRATIONS = [
   );
   CREATE INDEX idx_setup_checks_created ON setup_checks (created_at);`,
 
-  // Drafts: editable unsent messages shared between agents (cfmail draft) and the web UI.
+  // Drafts: editable unsent messages shared between agents (clanker-mail draft) and the web UI.
   `CREATE TABLE drafts (
     id              TEXT PRIMARY KEY,
     to_addrs        TEXT NOT NULL DEFAULT '[]',
