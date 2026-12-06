@@ -1,24 +1,119 @@
 import { DurableObject } from "cloudflare:workers";
 
+type Rows = Record<string, SqlStorageValue>[];
+
+/** A request held open until its query returns rows, or until its timer runs out. */
+interface Waiter {
+  sql: string;
+  binds: SqlStorageValue[];
+  key?: string;
+  resolve: (rows: Rows | null) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** Longest a single wait may hold a request open. Callers that want longer ask again. */
+export const MAX_WAIT_MS = 60_000;
+/** Most requests held at once; past this, waits answer at once and their callers poll. */
+export const MAX_WAITERS = 100;
+
 /**
- * The mailbox's database: one SQLite-backed Durable Object per deployment. It only stores rows; the
+ * The mailbox's database: one SQLite-backed Durable Object per deployment. It stores rows; the
  * Worker does the mail handling and talks to it through `Db`. Single-threaded, so a statement like the
  * send-quota reservation can't interleave with another write.
+ *
+ * It is also where requests wait for something to happen (`waitFor`): every write goes through this
+ * object, so after each one that changed rows it re-runs the waiting queries and answers those that now
+ * match. Waiting is cheap: duration is billed per object, not per request, so any number of waits cost
+ * what one does.
  */
 export class Mailbox extends DurableObject {
+  private waiters = new Set<Waiter>();
+
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     ctx.blockConcurrencyWhile(async () => migrate(ctx.storage));
   }
 
   /** Run one statement and return its rows (empty for writes without RETURNING). */
-  query(sql: string, binds: SqlStorageValue[]): Record<string, SqlStorageValue>[] {
-    return this.ctx.storage.sql.exec(sql, ...binds).toArray();
+  query(sql: string, binds: SqlStorageValue[]): Rows {
+    const [rows, written] = this.exec(sql, binds);
+    if (written) this.wake();
+    return rows;
   }
 
   /** Run statements in one transaction: all of them apply, or none do and the error is thrown. */
-  batch(statements: [string, SqlStorageValue[]][]): Record<string, SqlStorageValue>[][] {
-    return this.ctx.storage.transactionSync(() => statements.map(([sql, binds]) => this.query(sql, binds)));
+  batch(statements: [string, SqlStorageValue[]][]): Rows[] {
+    let written = false;
+    const out = this.ctx.storage.transactionSync(() =>
+      statements.map(([sql, binds]) => {
+        const [rows, w] = this.exec(sql, binds);
+        written ||= w;
+        return rows;
+      }),
+    );
+    if (written) this.wake();
+    return out;
+  }
+
+  /**
+   * Run a read-only query, and if it returns no rows, hold the call open until a later write makes it
+   * return some, or until `timeoutMs` (at most MAX_WAIT_MS) passes, then return []. The first check and
+   * the registration happen in one turn, so no write can land between them unseen.
+   *
+   * With a `key`, the call first ends any wait held under the same key, which returns null
+   * ("superseded"), even when `timeoutMs` is 0. Only the newest caller acts on what it waited for.
+   */
+  waitFor(sql: string, binds: SqlStorageValue[], timeoutMs: number, key?: string): Rows | Promise<Rows | null> {
+    if (key !== undefined) {
+      for (const w of this.waiters) if (w.key === key) this.finish(w, null);
+    }
+    const [rows] = this.exec(sql, binds);
+    const ms = Math.min(Math.max(Math.floor(timeoutMs) || 0, 0), MAX_WAIT_MS);
+    if (rows.length || ms === 0 || this.waiters.size >= MAX_WAITERS) return rows;
+    return new Promise((resolve) => {
+      const w: Waiter = {
+        sql,
+        binds,
+        key,
+        resolve,
+        timer: setTimeout(() => {
+          this.waiters.delete(w);
+          resolve([]);
+        }, ms),
+      };
+      this.waiters.add(w);
+    });
+  }
+
+  /** Rows, and whether the statement changed any. */
+  private exec(sql: string, binds: SqlStorageValue[]): [Rows, boolean] {
+    const cursor = this.ctx.storage.sql.exec(sql, ...binds);
+    const rows = cursor.toArray();
+    return [rows, cursor.rowsWritten > 0];
+  }
+
+  /**
+   * Answer every waiter whose query now returns rows. A query that fails (it passed the first check,
+   * so this shouldn't happen) is answered with [], as if it had timed out, rather than left hanging.
+   */
+  private wake(): void {
+    for (const w of this.waiters) {
+      let rows: Rows | null;
+      try {
+        rows = this.ctx.storage.sql.exec(w.sql, ...w.binds).toArray();
+      } catch (e) {
+        console.error("wait query failed", e);
+        rows = null;
+      }
+      if (rows?.length === 0) continue;
+      this.finish(w, rows ?? []);
+    }
+  }
+
+  private finish(w: Waiter, rows: Rows | null): void {
+    clearTimeout(w.timer);
+    this.waiters.delete(w);
+    w.resolve(rows);
   }
 }
 
@@ -136,6 +231,19 @@ export class Db {
 
   async run(sql: string, ...binds: unknown[]): Promise<void> {
     await this.all(sql, ...binds);
+  }
+
+  /**
+   * Run a read-only query; if it returns no rows, wait up to `ms` (capped at MAX_WAIT_MS) for a write
+   * that makes it return some. [] means the time ran out (or too many requests were waiting).
+   */
+  async waitFor<T = Row>(ms: number, sql: string, ...binds: unknown[]): Promise<T[]> {
+    return ((await this.stub.waitFor(sql, binds as SqlStorageValue[], ms)) ?? []) as T[];
+  }
+
+  /** waitFor, ending any earlier wait under `key` first. null: a later call under `key` took over. */
+  async waitForKey<T = Row>(key: string, ms: number, sql: string, ...binds: unknown[]): Promise<T[] | null> {
+    return (await this.stub.waitFor(sql, binds as SqlStorageValue[], ms, key)) as T[] | null;
   }
 
   /** Statements as [sql, ...binds], run in one transaction. Returns each statement's rows. */

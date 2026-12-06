@@ -166,7 +166,8 @@ function config() {
   return { url: url.replace(/\/+$/, ""), token, source };
 }
 
-async function api(method, p, body, { raw = false, soft = false } = {}) {
+/** soft: throw HTTP errors instead of exiting; softNetwork: network errors too. timeoutMs: give up after that long. */
+async function api(method, p, body, { raw = false, soft = false, softNetwork = false, timeoutMs } = {}) {
   const { url, token } = config();
   let res;
   try {
@@ -177,9 +178,12 @@ async function api(method, p, body, { raw = false, soft = false } = {}) {
         ...(body ? { "content-type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch (e) {
-    die(`request failed: ${e.cause?.message ?? e.message}`);
+    const msg = `request failed: ${e.cause?.message ?? e.message}`;
+    if (softNetwork) throw Object.assign(new Error(msg), { status: 0 });
+    die(msg);
   }
   await selfUpdate(url, res.headers);
   if (!res.ok) {
@@ -760,6 +764,7 @@ async function sinceCutoff(v) {
   if (!m) die(`bad --since '${v}' (use 90s, 5m, 1h, 2d or an ISO time)`);
   const ms = parseInt(m[1], 10) * { "": 1000, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
   const res = await api("GET", "/api/status", null, { raw: true });
+  statusCache ??= await res.json().catch(() => undefined); // saves hasFeature a request
   const serverNow = Date.parse(res.headers.get("date") ?? "") || Date.now();
   return new Date(serverNow - ms).toISOString();
 }
@@ -797,17 +802,20 @@ function qs(params) {
  * List messages. `from` is sent to the server (new workers filter on it) and also applied here,
  * so results are right on old workers too (there it filters after -n: may return fewer).
  */
-async function listMessages({ folder, q, from, to, unread, trusted, limit, before, subject, since }) {
+async function listMessages({ folder, q, from, to, unread, trusted, limit, before, subject, since, wait_ms, soft }) {
   const fromLc = from && String(from).toLowerCase();
   // Old workers would ignore to= and list everything.
   if (to) await requireFeature("addresses", "--to");
   const params = {
-    folder, unread, trusted, limit, subject, since, from: fromLc, to,
-    // Old workers ignore from=; q narrows by sender there (q also matches from_addr).
-    q: q ?? fromLc,
+    folder, unread, trusted, limit, subject, since, from: fromLc, to, wait_ms,
+    // Old workers ignore from=; q narrows by sender there (q also matches from_addr). A Worker that
+    // takes wait_ms filters on from= itself, and q would make every held query scan bodies.
+    q: q ?? (wait_ms ? undefined : fromLc),
     ...(await beforeParams(before)),
   };
-  const r = await api("GET", "/api/messages" + qs(params));
+  // A held request (wait_ms) that hears nothing well past its wait was cut off somewhere on the way.
+  const r = await api("GET", "/api/messages" + qs(params), null,
+    { soft, softNetwork: soft, timeoutMs: wait_ms ? wait_ms + 15_000 : undefined });
   let msgs = r.messages;
   if (fromLc) msgs = msgs.filter((m) => m.from_addr.includes(fromLc));
   if (subject) msgs = msgs.filter((m) => (m.subject ?? "").toLowerCase().includes(String(subject).toLowerCase()));
@@ -925,14 +933,14 @@ function promptHidden(question) {
 }
 
 /** POST without the config's token. Returns {status, data}; data is {} when the body isn't JSON. */
-async function postJson(base, p, body, token) {
+async function postJson(base, p, body, token, timeoutMs = 30_000) {
   let res;
   try {
     res = await fetch(base + p, {
       method: "POST",
       headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(body ?? {}),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (e) {
     throw new Error(`request to ${base} failed: ${e.cause?.message ?? e.message}`);
@@ -1015,6 +1023,10 @@ async function login(opts) {
   if (start.status !== 200) die(errText(start));
   const { code, poll_secret, address, expires_at } = start.data;
   const interval = Math.min(Math.max(Number(start.data.interval_ms) || 3000, 200), 30_000);
+  // A Worker that sends max_wait_ms holds each poll open until the code is approved (or that long):
+  // the login completes the moment the email lands. Older Workers answer at once, and we poll.
+  const maxWait = Math.min(Math.max(Number(start.data.max_wait_ms) || 0, 0), 60_000);
+  let held = maxWait > 0;
   const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve cfmail login for "${name}".`)}`;
   const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
   console.log(`To approve this machine ("${name}"), send an email`);
@@ -1026,16 +1038,26 @@ async function login(opts) {
 
   const deadline = Date.now() + 20 * 60_000; // the Worker expires the code; this only guards a stuck server
   let failures = 0;
+  let last = 0;
   while (Date.now() < deadline) {
-    await sleep(interval);
+    // At most one poll per interval; a poll the Worker held open has already taken that long.
+    await sleep(Math.max(0, last + interval - Date.now()));
+    last = Date.now();
+    // After two failures in a row (something on the way may be cutting held requests), poll for the
+    // rest of the login. wait_ms stays in the body, as 0, so the Worker drops a cut poll still held there.
+    if (failures >= 2) held = false;
+    const waitMs = held ? maxWait : 0;
     let r;
     try {
-      r = await postJson(url, "/pair/poll", { poll_secret });
+      r = await postJson(url, "/pair/poll", maxWait ? { poll_secret, wait_ms: waitMs } : { poll_secret }, undefined, waitMs + 30_000);
     } catch (e) {
       if (++failures >= 5) die(e.message);
       continue;
     }
-    if (r.status === 200 && r.data.status === "pending") continue;
+    if (r.status === 200 && r.data.status === "pending") {
+      failures = 0;
+      continue;
+    }
     if (r.status >= 500) {
       // The Worker keeps an approval it couldn't hand out yet, so a server error is worth retrying.
       if (++failures >= 5) die(errText(r));
@@ -1391,10 +1413,29 @@ async function main() {
       const timeout = parseInt(opts.timeout ?? "300", 10) * 1000;
       const deadline = Date.now() + timeout;
       const since = await sinceCutoff(opts.since ?? "2m");
+      // New Workers hold the request open and answer the moment a match is stored; old ones get polled.
+      let live = await hasFeature("wait");
+      let failures = 0;
       while (Date.now() < deadline) {
-        const { msgs } = await listMessages({
-          folder: "inbox", unread: true, limit: 200, from: opts.from, to: opts.to, subject: opts.subject, since,
-        });
+        // A held request that failed twice in a row is probably being cut by something on the way (a
+        // proxy dropping idle connections): poll for the rest of this wait.
+        if (failures >= 2) live = false;
+        const wait_ms = live ? Math.ceil(Math.min(deadline - Date.now(), 60_000)) : undefined;
+        const asked = Date.now();
+        let msgs;
+        try {
+          ({ msgs } = await listMessages({
+            folder: "inbox", unread: true, limit: 200, from: opts.from, to: opts.to, subject: opts.subject, since, wait_ms,
+            soft: true,
+          }));
+        } catch (e) {
+          // A held request can be cut off, by a deploy or by something on the way: ask again.
+          const permanent = e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429;
+          if (permanent || ++failures >= 5) die(e.message);
+          await sleep(Math.min(5000, Math.max(0, deadline - Date.now())));
+          continue;
+        }
+        failures = 0;
         const hits = msgs.filter((m) => m.created_at >= since);
         const hit = hits[0]; // newest first: after a "resend", the latest code is the valid one
         if (hit) {
@@ -1403,7 +1444,9 @@ async function main() {
           const m = await api("GET", `/api/messages/${hit.id}`);
           return showMessage(m, opts);
         }
-        await new Promise((r) => setTimeout(r, 5000));
+        // Never ask more than once per 5s: a held request that timed out took longer than that, so the
+        // next one goes at once; polling, or an answer that came back early, waits.
+        await sleep(Math.min(Math.max(0, asked + 5000 - Date.now()), Math.max(0, deadline - Date.now())));
       }
       die(`no matching message within ${timeout / 1000}s`, 3);
     }

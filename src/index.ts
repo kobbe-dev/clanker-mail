@@ -1,6 +1,6 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
 import { CLI, DASHBOARD, SKILL, bundleVersions, installScript, setupPage } from "./dist";
-import { Db, type Mailbox } from "./mailbox";
+import { Db, MAX_WAIT_MS, type Mailbox } from "./mailbox";
 
 export { Mailbox } from "./mailbox";
 
@@ -24,8 +24,9 @@ const db = (env: Env) => Db.of(env.MAILBOX);
 const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
   date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
-const API_VERSION = 4;
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check"];
+const API_VERSION = 5;
+// "wait": GET /api/messages takes wait_ms (held open until a match lands), and /pair/poll does too.
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait"];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -770,6 +771,14 @@ function parseCursor(v: string): [string, string] {
   return [v.slice(0, i), v.slice(i + 1)];
 }
 
+/** A wait_ms value: 0 when absent, else whole milliseconds, capped at MAX_WAIT_MS. */
+function waitParam(v: unknown): number {
+  if (v === null || v === undefined || v === "") return 0;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new HttpError(400, `bad wait_ms '${v}' (milliseconds, at most ${MAX_WAIT_MS})`);
+  return Math.min(Math.floor(n), MAX_WAIT_MS);
+}
+
 const BULK_MAX = 500;
 const BULK_CHUNK = 90; // Durable Object SQLite allows 100 bound parameters per statement
 
@@ -959,7 +968,14 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     const limit = Math.min(Math.max(parseInt(p.get("limit") ?? "20", 10) || 20, 1), 200);
     const sql = `SELECT ${LIST_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
       ORDER BY created_at DESC, id DESC LIMIT ?`;
-    const rows = await db(env).all<Row>(sql, ...binds, limit);
+    // wait_ms: when nothing matches yet, hold the request open until a matching message is stored
+    // (answered the moment it is) or the time runs out (an empty list). Capped at MAX_WAIT_MS.
+    const waitMs = waitParam(p.get("wait_ms"));
+    // q scans message bodies, and a held query is re-run after every write.
+    if (waitMs && q) throw new HttpError(400, "wait_ms can't be combined with q; use from=, to= or subject=");
+    const rows = waitMs
+      ? await db(env).waitFor<Row>(waitMs, sql, ...binds, limit)
+      : await db(env).all<Row>(sql, ...binds, limit);
     const messages = rows.map((r) => {
       const { envelope_to, ...rest } = withDelivered(env, decodeRow(r));
       return rest;
@@ -1209,16 +1225,58 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
       device_name: name,
       expires_at: expires,
       interval_ms: PAIR_POLL_MS,
+      // Polls may send wait_ms (up to this) to be answered the moment the code is approved.
+      max_wait_ms: MAX_WAIT_MS,
     });
   }
   throw new HttpError(503, "could not allocate a login code; try again");
 }
 
-/** POST /pair/poll {poll_secret}: pending, or the device token exactly once after approval. */
+/**
+ * POST /pair/poll {poll_secret, wait_ms?}: pending, or the device token exactly once after approval.
+ * With wait_ms, a pending login is held open until the code is approved or the time (or the code) runs out.
+ */
 async function pairPoll(req: Request, env: Env): Promise<Response> {
-  const { poll_secret } = await jsonObject(req);
+  const { poll_secret, wait_ms } = await jsonObject(req);
   if (typeof poll_secret !== "string" || !poll_secret) throw new HttpError(400, "missing poll_secret");
   const hash = await sha256Hex(poll_secret);
+  if (wait_ms !== undefined) {
+    // A poll that sends wait_ms (0 included) replaces any held poll for this login, and a replaced one
+    // never claims: when a held poll's connection is cut on the way, the CLI asks again, but the cut
+    // request is still waiting here, and must not take the token to a client that's gone.
+    let ms = waitParam(wait_ms);
+    if (ms > 0) {
+      const pending = await db(env).first<{ expires_at: string }>(
+        `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
+        hash,
+        new Date().toISOString(),
+      );
+      ms = Math.max(0, Math.min(ms, pending ? Date.parse(pending.expires_at) - Date.now() : 0));
+    }
+    // This only wakes us on approval; the claim below decides, and checks expiry.
+    const woke = await db(env).waitForKey(
+      `pair:${hash}`,
+      ms,
+      `SELECT 1 FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL LIMIT 1`,
+      hash,
+    );
+    if (woke === null) return json({ status: "pending", superseded: true });
+  }
+  const claimed = await claimPairing(env, hash);
+  if (claimed) return claimed;
+  const row = await db(env).first<{ expires_at: string }>(
+    `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
+    hash,
+    new Date().toISOString(),
+  );
+  if (!row) {
+    return json({ status: "expired", error: "this login expired or was already used; run cfmail login again", code: "PAIRING_EXPIRED" }, 410);
+  }
+  return json({ status: "pending", expires_at: row.expires_at });
+}
+
+/** Turn an approved pairing into a device, or null if it isn't approved (or is gone). */
+async function claimPairing(env: Env, hash: string): Promise<Response | null> {
   const nowIso = new Date().toISOString();
   // Creating the device and deleting the pairing is one transaction: a failure leaves the
   // approval for the next poll, and a second (or racing) poll finds nothing left to claim.
@@ -1252,15 +1310,7 @@ async function pairPoll(req: Request, env: Env): Promise<Response> {
       address: setting(env.FROM_ADDRESS),
     });
   }
-  const row = await db(env).first<{ expires_at: string }>(
-    `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
-    hash,
-    nowIso,
-  );
-  if (!row) {
-    return json({ status: "expired", error: "this login expired or was already used; run cfmail login again", code: "PAIRING_EXPIRED" }, 410);
-  }
-  return json({ status: "pending", expires_at: row.expires_at });
+  return null;
 }
 
 /**

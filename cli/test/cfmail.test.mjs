@@ -53,7 +53,7 @@ const FIXTURES = [
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
 
 /** bundle: {cli, skill} served at /cli and /skill and advertised in x-cfmail-* headers (servedCli overrides the body). */
-async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
+async function fakeWorker({ features, messages = FIXTURES, bundle, failLists = 0 } = {}) {
   const reqs = [];
   const server = http.createServer(async (req, res) => {
     let body = "";
@@ -78,12 +78,21 @@ async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
       });
     }
     if (url.pathname === "/api/messages" && req.method === "GET") {
-      let list = messages.filter((m) => m.direction === "in");
+      if (failLists > 0) return failLists--, send(502, { error: "bad gateway" });
       const q = url.searchParams;
+      // Like the real Worker with the "wait" feature: hold an empty answer open until a match shows up.
+      const waitUntil = Date.now() + Number(q.get("wait_ms") ?? 0);
+      let list;
+      for (;;) {
+        list = messages.filter((m) => m.direction === "in");
       if (q.get("unread") === "1") list = list.filter((m) => !m.is_read);
       if (q.get("before")) list = list.filter((m) => m.created_at < q.get("before"));
       if (q.get("to")) list = list.filter((m) => m.envelope_to === q.get("to"));
       if (q.get("q")) list = list.filter((m) => JSON.stringify([m.subject, m.from_addr, m.text_body]).includes(q.get("q")));
+        if (q.get("subject")) list = list.filter((m) => m.subject.toLowerCase().includes(q.get("subject").toLowerCase()));
+        if (list.length || Date.now() >= waitUntil) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
       const limit = Math.min(parseInt(q.get("limit") ?? "20", 10), 200);
       return send(200, {
         messages: list.slice(0, limit).map(({ text_body, envelope_to, ...m }) =>
@@ -359,6 +368,75 @@ test("wait --subject matches the subject, not the body", () =>
     const miss = await run(w, ["wait", "--subject", "verify", "--timeout", "1", "--since", "1h"]);
     assert.equal(miss.code, 3);
   }));
+
+const WAIT_FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "wait"];
+const listReqs = (w) => w.reqs.filter((r) => r.path === "/api/messages");
+
+test("wait: a Worker with the wait feature answers the moment the mail lands", () => {
+  const messages = [];
+  return withWorker({ features: WAIT_FEATURES, messages }, async (w) => {
+    const started = Date.now();
+    setTimeout(() => messages.push(msg({ id: "new2222222", subject: "Your code 4711", created_at: new Date().toISOString() })), 400);
+    const r = await run(w, ["wait", "--subject", "code", "--timeout", "30"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^new2222222 /);
+    // Polling would only have looked again after 5s.
+    assert.ok(Date.now() - started < 4000, `took ${Date.now() - started}ms`);
+    const lists = listReqs(w);
+    assert.equal(lists.length, 1);
+    assert.ok(Number(lists[0].query.wait_ms) > 25_000 && Number(lists[0].query.wait_ms) <= 30_000, lists[0].query.wait_ms);
+    assert.equal(lists[0].query.subject, "code");
+    assert.equal(lists[0].query.q, undefined, "no body-scanning q fallback on a Worker that filters");
+    assert.ok(lists[0].query.since, "since is sent, on the server's clock");
+  });
+});
+
+test("wait: newest match wins and older matches are marked read, with the wait feature too", () => {
+  const messages = [ // newest first, as the Worker lists them
+    msg({ id: "new1111111", subject: "code 2", created_at: ago(0.5) }),
+    msg({ id: "old1111111", subject: "code 1", created_at: ago(1) }),
+  ];
+  return withWorker({ features: WAIT_FEATURES, messages }, async (w) => {
+    const r = await run(w, ["wait", "--subject", "code", "--timeout", "5"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^new1111111 /);
+    assert.deepEqual(mutations(w).map((x) => [x.method, x.path, x.body]), [["PATCH", "/api/messages/old1111111", { is_read: true }]]);
+  });
+});
+
+test("wait: a held request cut off twice in a row falls back to polling", () => {
+  const messages = [];
+  return withWorker({ features: WAIT_FEATURES, messages, failLists: 2 }, async (w) => {
+    setTimeout(() => messages.push(msg({ id: "new4444444", subject: "code", created_at: new Date().toISOString() })), 200);
+    const r = await run(w, ["wait", "--subject", "code", "--timeout", "20"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^new4444444 /);
+    assert.deepEqual(listReqs(w).map((x) => x.query.wait_ms !== undefined), [true, true, false]);
+  });
+});
+
+test("wait: a held request that times out exits 3 with the same message", () =>
+  withWorker({ features: WAIT_FEATURES, messages: [] }, async (w) => {
+    const started = Date.now();
+    const r = await run(w, ["wait", "--from", "nobody@example.net", "--timeout", "1"]);
+    assert.equal(r.code, 3);
+    assert.match(r.err, /no matching message within 1s/);
+    assert.ok(Date.now() - started < 4000, `took ${Date.now() - started}ms`);
+    assert.ok(listReqs(w).every((x) => Number(x.query.wait_ms) <= 1000));
+  }));
+
+test("wait: an older Worker without the wait feature is polled, without wait_ms", () => {
+  const messages = [];
+  return withWorker({ features: WAIT_FEATURES.filter((f) => f !== "wait"), messages }, async (w) => {
+    setTimeout(() => messages.push(msg({ id: "new3333333", subject: "late", created_at: new Date().toISOString() })), 300);
+    const r = await run(w, ["wait", "--subject", "late", "--timeout", "8"]);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /^new3333333 /);
+    const lists = listReqs(w);
+    assert.equal(lists.length, 2, "first check, then one poll 5s later");
+    assert.ok(lists.every((x) => x.query.wait_ms === undefined));
+  });
+});
 
 // ------------------------------------------------------------ self-update
 
@@ -721,7 +799,7 @@ async function authWorker(routes) {
     const r = { method: req.method, path: new URL(req.url, "http://x").pathname, auth: req.headers.authorization, body: body ? JSON.parse(body) : undefined };
     reqs.push(r);
     let h = routes[`${r.method} ${r.path}`] ?? [404, { error: `no route ${r.method} ${r.path}` }];
-    if (typeof h === "function") h = h(r, reqs);
+    if (typeof h === "function") h = await h(r, reqs);
     res.writeHead(h[0], { "content-type": "application/json" });
     res.end(JSON.stringify(h[1]));
   });
@@ -763,6 +841,56 @@ test("login: prints the code to email, polls until approved, writes a private co
     assert.ok(w.reqs.filter((r) => r.path === "/pair/poll").every((r) => r.body.poll_secret === "cfp_secret"));
     assert.deepEqual(readCfg(), { url: w.url, token: "cfm_devtoken", device_id: "dev2345678", device_name: "box" });
     assert.equal(fs.statSync(cfg).mode & 0o777, 0o600);
+  }));
+
+test("login: a Worker that offers max_wait_ms holds the poll open and logs in the moment it's approved", () => {
+  let approveAt = 0;
+  return withAuthWorker({
+    "POST /pair/start": () => ((approveAt = Date.now() + 400), [200, { ...START, interval_ms: 5000, max_wait_ms: 60_000 }]),
+    "POST /pair/poll": async (r) => {
+      // Hold until "approved", as the Worker does with wait_ms.
+      if (r.body.wait_ms) await new Promise((res) => setTimeout(res, Math.max(0, approveAt - Date.now())));
+      return Date.now() >= approveAt ? [200, APPROVED] : [200, { status: "pending" }];
+    },
+  }, async ({ w, go, readCfg }) => {
+    const started = Date.now();
+    const { out, err, code } = await go(["login", "--url", w.url, "--name", "box"]);
+    assert.equal(code, 0, err);
+    assert.match(out, /Logged in: this machine is device "box"/);
+    assert.ok(Date.now() - started < 4000, `took ${Date.now() - started}ms; interval_ms is 5000`);
+    const polls = w.reqs.filter((x) => x.path === "/pair/poll");
+    assert.equal(polls.length, 1);
+    assert.deepEqual(polls[0].body, { poll_secret: "cfp_secret", wait_ms: 60_000 });
+    assert.equal(readCfg().token, "cfm_devtoken");
+  });
+});
+
+test("login: after two failed held polls it polls, with wait_ms 0, for the rest of the login", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, { ...START, interval_ms: 50, max_wait_ms: 60_000 }],
+    "POST /pair/poll": (r, reqs) => {
+      const n = reqs.filter((x) => x.path === "/pair/poll").length;
+      return n <= 2 ? [504, { error: "gateway timeout" }] : n === 3 ? [200, { status: "pending" }] : [200, APPROVED];
+    },
+  }, async ({ w, go }) => {
+    const { code, err } = await go(["login", "--url", w.url]);
+    assert.equal(code, 0, err);
+    const polls = w.reqs.filter((x) => x.path === "/pair/poll");
+    assert.deepEqual(polls.map((x) => x.body.wait_ms), [60_000, 60_000, 0, 0]);
+  }));
+
+test("login: a Worker without max_wait_ms is polled every interval_ms, without wait_ms", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, { ...START, interval_ms: 300 }],
+    "POST /pair/poll": (r, reqs) => (reqs.filter((x) => x.path === "/pair/poll").length < 3 ? [200, { status: "pending" }] : [200, APPROVED]),
+  }, async ({ w, go }) => {
+    const started = Date.now();
+    const { code, err } = await go(["login", "--url", w.url]);
+    assert.equal(code, 0, err);
+    const polls = w.reqs.filter((x) => x.path === "/pair/poll");
+    assert.equal(polls.length, 3);
+    assert.ok(polls.every((x) => x.body.wait_ms === undefined));
+    assert.ok(Date.now() - started >= 600, "polls are spaced by interval_ms");
   }));
 
 test("login again revokes this machine's previous device token", () =>

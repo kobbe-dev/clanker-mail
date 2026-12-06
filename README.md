@@ -55,6 +55,7 @@ Then check both with `cfmail setup-check` once the CLI is installed (see [Check 
 Notes:
 - Email Sending is in **beta**.
 - Sending to arbitrary recipients needs the **Workers Paid** plan. On the Free plan, `send` only reaches verified destination addresses and returns `E_RECIPIENT_PLAN_RESTRICTED` for anyone else.
+- `cfmail wait` and `cfmail login` hold a request open on the mailbox's Durable Object (up to 60s at a time) so they return the moment mail arrives. The object is billed for the time it is awake, once for all requests open on it at the time, so even an agent waiting around the clock (about 324,000 GB-s a month) fits in the Paid plan's included 400,000 GB-s/month and the Free plan's 13,000 GB-s/day.
 - `FROM_NAME`, `DAILY_SEND_LIMIT` and `BLOCKED_ATTACHMENT_EXT` are plain vars: change them in `wrangler.jsonc` so every deploy keeps them.
 
 ## Addresses
@@ -139,8 +140,8 @@ Self-update only replaces installed copies: never when the file or its folder is
 ## API
 
 `/api/*` endpoints need `Authorization: Bearer <token>` (a device token or `API_TOKEN`), and their responses carry `x-cfmail-cli` and `x-cfmail-skill` (the bundled versions: first 12 hex chars of the file's SHA-256). Public, unauthenticated: `GET /` (setup checklist, shows only whether settings are present; it used to return plain `ok`, so point uptime checks at `/health`), `/install`, `/cli`, `/skill`, `/health`, and the login endpoints:
-- `POST /pair/start {name}` returns `{code, poll_secret, address, expires_at, interval_ms}`. Errors: `PAIRING_UNAVAILABLE` (no trusted senders) and `PAIRING_BUSY`.
-- `POST /pair/poll {poll_secret}` returns `{status: "pending"}`, then `{status: "approved", token, device_id, device_name, approved_by}` once, then 410.
+- `POST /pair/start {name}` returns `{code, poll_secret, address, expires_at, interval_ms, max_wait_ms}`. Errors: `PAIRING_UNAVAILABLE` (no trusted senders) and `PAIRING_BUSY`.
+- `POST /pair/poll {poll_secret, wait_ms?}` returns `{status: "pending"}`, then `{status: "approved", token, device_id, device_name, approved_by}` once, then 410. With `wait_ms` (up to `max_wait_ms`, 60000), a pending poll is held open and answered the moment the code is approved; without it, it answers at once (poll every `interval_ms`). A poll with `wait_ms` (even 0) replaces one still held for the same login, which then answers `{status: "pending", superseded: true}` and doesn't claim the token.
 
 | Method | Path | |
 |---|---|---|
@@ -150,7 +151,7 @@ Self-update only replaces installed copies: never when the file or its folder is
 | DELETE | `/api/devices/:id` | Revoke (`self` = the calling device) |
 | POST | `/api/setup-check` | `{to?}` → sends the test mail (201) and returns `{id, to, from, subject, status: "waiting", expires_at, links}`. Errors: `SETUP_CHECK_RECIPIENT`, `SETUP_CHECK_BUSY` (429), the send errors, and they carry `links` too |
 | GET | `/api/setup-check/:id` | `{status: "waiting"\|"replied"\|"expired", reply?: {dmarc, trusted}, links}`. `links` are the dashboard deep links (`sending`, `routing`, `workers`, `plans`) |
-| GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&to=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `to=` is the delivered address (plus its `+tags` when it has none); rows delivered to another address than `FROM_ADDRESS` carry `delivered_to`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
+| GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&to=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `to=` is the delivered address (plus its `+tags` when it has none); rows delivered to another address than `FROM_ADDRESS` carry `delivered_to`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works. `wait_ms=` (up to 60000, feature `wait`): when nothing matches, hold the request open and answer as soon as a matching message is stored, or with an empty list when the time runs out (not with `q=`) |
 | GET | `/api/messages/:id[?peek=1]` | Full message (marks it read unless `peek=1`) |
 | PATCH | `/api/messages/:id` | `{is_read?, archived?, deleted?}` |
 | DELETE | `/api/messages/:id` | Move to trash (soft delete; purged after 30 days) |
@@ -187,4 +188,4 @@ npm test             # Worker (vitest with a local Durable Object and R2 via Min
 npm run typecheck
 ```
 
-A newer `cfmail` works against an older Worker. Features that need the newer Worker (attachments, forward, trash) fail with a "redeploy" message. Installed CLIs normally match the Worker anyway, through self-update.
+A newer `cfmail` works against an older Worker. Features that need the newer Worker (attachments, forward, trash) fail with a "redeploy" message. `cfmail wait` and `cfmail login` long-poll a Worker that offers it (feature `wait`, and `max_wait_ms` from `/pair/start`), so they return the moment the mail or approval lands, and poll an older one. Installed CLIs normally match the Worker anyway, through self-update.

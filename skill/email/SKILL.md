@@ -37,7 +37,7 @@ cfmail read <id> --save [dir|file.eml|.html|.txt|.json] [--save-attachments]
                                                   # marks read; attachments go in <name>-attachments/
 cfmail mark-read|unread|archive|unarchive|delete|restore <id>...   # or --from X for all from a sender
 cfmail wait --from noreply@service.com --subject "verify" --timeout 300 [--links]
-                                                  # blocks until it arrives (also matches unread
+                                                  # returns the moment it arrives (also matches unread
                                                   # mail from the last 2m; --since 10m to widen)
 ```
 
