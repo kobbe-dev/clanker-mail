@@ -98,7 +98,8 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 | `FROM_NAME` | Capitalized local-part of `AGENT_EMAIL` (e.g. `Claude`) | Display name on outbound emails |
 | `ALLOWED_RECIPIENTS` | Anyone | Comma-separated addresses or `@domain.com` the agent may email. Set to `none` to disable sending. |
 | `DAILY_SEND_LIMIT` | Unlimited | Optional rolling 24h cap on outbound recipients (e.g. `50`). |
-| `ALLOWED_ATTACHMENT_EXT` | `pdf,txt,md,csv,json,xml,png,jpg,jpeg,gif,webp,svg,doc,docx,xls,xlsx,ppt,pptx,zip,ics` | Comma-separated allowed outbound attachment extensions, `*` for all, or `none` to block attachments. |
+| `ALLOWED_ATTACHMENT_EXT` | All | Comma-separated allowed outbound attachment extensions, or `none` to block attachments. |
+| `BLOCKED_ATTACHMENT_EXT` | None | Comma-separated blocked outbound attachment extensions (e.g. `exe,bat,cmd,sh,js`). |
 | `FORWARD_TO` | Off | Forward a copy of every inbound email to a verified Email Routing address. |
 | `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
 

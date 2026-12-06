@@ -3,7 +3,7 @@
 # Needs: `npx wrangler login` (or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID in env), and config.env
 # (copy config.example.env). Its values are uploaded as Worker secrets, so they never need to be
 # committed and later deploys (including a plain `npm run deploy`) keep them. Optional settings
-# (FROM_NAME, ALLOWED_RECIPIENTS, DAILY_SEND_LIMIT, ALLOWED_ATTACHMENT_EXT, FORWARD_TO) can also
+# (FROM_NAME, ALLOWED_RECIPIENTS, DAILY_SEND_LIMIT, ALLOWED_ATTACHMENT_EXT, BLOCKED_ATTACHMENT_EXT, FORWARD_TO) can also
 # be set here and are uploaded as secrets so later deploys keep them.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -37,7 +37,7 @@ trap 'rm -rf "$tmp"' EXIT
 # config's, unless that is a device token; else the Worker's is kept; else a new one is generated).
 (umask 077; CFG="$cfg" HAS_TOKEN="$has_token" node -e '
   const fs = require("fs");
-  const SECRETS = ["AGENT_EMAIL", "ACCESS_EMAILS", "FROM_NAME", "ALLOWED_RECIPIENTS", "DAILY_SEND_LIMIT", "ALLOWED_ATTACHMENT_EXT", "FORWARD_TO"];
+  const SECRETS = ["AGENT_EMAIL", "ACCESS_EMAILS", "FROM_NAME", "ALLOWED_RECIPIENTS", "DAILY_SEND_LIMIT", "ALLOWED_ATTACHMENT_EXT", "BLOCKED_ATTACHMENT_EXT", "FORWARD_TO"];
   const out = {};
   for (const [i, raw] of fs.readFileSync("config.env", "utf8").split("\n").entries()) {
     const line = raw.replace(/\r$/, "");

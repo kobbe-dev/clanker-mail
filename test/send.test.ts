@@ -65,9 +65,8 @@ describe("send: attachments", () => {
   const bad: [string, any, number, string][] = [
     ["too many", Array.from({ length: 33 }, (_, i) => ({ filename: `f${i}.txt`, content_b64: b64("x") })), 400, "TOO_MANY_ATTACHMENTS"],
     ["too large", [{ filename: "big.pdf", content_b64: "A".repeat(Math.ceil((19 * 1024 * 1024 * 4) / 3)) }], 413, "ATTACHMENTS_TOO_LARGE"],
-    ["disallowed type", [{ filename: "run.EXE", content_b64: b64("MZ") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
-    ["no extension", [{ filename: "README", content_b64: b64("hi") }], 400, "ATTACHMENT_TYPE_BLOCKED"],
     ["path in filename", [{ filename: "../etc/passwd", content_b64: b64("x") }], 400, "BAD_ATTACHMENT"],
+    ["invisible/bidi chars in filename", [{ filename: "run.exe\u200b", content_b64: b64("x") }], 400, "BAD_ATTACHMENT"],
     ["no content", [{ filename: "a.txt" }], 400, "BAD_ATTACHMENT"],
     ["broken base64", [{ filename: "a.txt", content_b64: "abcde" }], 400, "BAD_ATTACHMENT"],
   ];
@@ -81,18 +80,35 @@ describe("send: attachments", () => {
     });
   }
 
-  it("ALLOWED_ATTACHMENT_EXT supports custom list, '*', and 'none'", async () => {
-    const any = makeEnv({ ALLOWED_ATTACHMENT_EXT: "*" }).env;
-    const okAny = await apiJson(any, "POST", "/api/send", {
-      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "tool.exe", content_b64: b64("MZ") }],
+  it("allows all attachment extensions by default, and enforces ALLOWED_ATTACHMENT_EXT and BLOCKED_ATTACHMENT_EXT", async () => {
+    const def = makeEnv().env;
+    const okDef = await apiJson(def, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t",
+      attachments: [{ filename: "tool.EXE", content_b64: b64("MZ") }, { filename: "README", content_b64: b64("hi") }],
     });
-    expect(okAny.__status).toBe(200);
+    expect(okDef.__status).toBe(200);
 
-    const onlyPdf = makeEnv({ ALLOWED_ATTACHMENT_EXT: "pdf" }).env;
+    for (const val of ["*", "all", "-"]) {
+      const env = makeEnv({ ALLOWED_ATTACHMENT_EXT: val }).env;
+      const ok = await apiJson(env, "POST", "/api/send", {
+        to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "tool.exe", content_b64: b64("MZ") }],
+      });
+      expect(ok.__status).toBe(200);
+    }
+
+    const onlyPdf = makeEnv({ ALLOWED_ATTACHMENT_EXT: ".pdf" }).env;
+    const okPdf = await apiJson(onlyPdf, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "doc.PDF", content_b64: b64("%PDF") }],
+    });
+    expect(okPdf.__status).toBe(200);
     const badTxt = await apiJson(onlyPdf, "POST", "/api/send", {
       to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "notes.txt", content_b64: b64("hi") }],
     });
     expect([badTxt.__status, badTxt.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+    const badNoExt = await apiJson(onlyPdf, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "README", content_b64: b64("hi") }],
+    });
+    expect([badNoExt.__status, badNoExt.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
 
     const none = makeEnv({ ALLOWED_ATTACHMENT_EXT: "none" }).env;
     const badPdf = await apiJson(none, "POST", "/api/send", {
@@ -100,11 +116,42 @@ describe("send: attachments", () => {
     });
     expect([badPdf.__status, badPdf.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
 
-    const dash = makeEnv({ ALLOWED_ATTACHMENT_EXT: "-" }).env;
-    const okDash = await apiJson(dash, "POST", "/api/send", {
+    const blocked = makeEnv({ BLOCKED_ATTACHMENT_EXT: "exe, .bat" }).env;
+    for (const name of ["run.EXE", "script.bat", "run.exe.", "run.exe ", "run.exe. ", ".exe"]) {
+      const r = await apiJson(blocked, "POST", "/api/send", {
+        to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: name, content_b64: b64("MZ") }],
+      });
+      expect([r.__status, r.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+    }
+    const okUnblocked = await apiJson(blocked, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t",
+      attachments: [{ filename: "notes.txt", content_b64: b64("hi") }, { filename: "README", content_b64: b64("hi") }, { filename: ".gitignore", content_b64: b64("*") }],
+    });
+    expect(okUnblocked.__status).toBe(200);
+
+    for (const val of ["none", "-"]) {
+      const env = makeEnv({ BLOCKED_ATTACHMENT_EXT: val }).env;
+      const ok = await apiJson(env, "POST", "/api/send", {
+        to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "run.exe", content_b64: b64("MZ") }],
+      });
+      expect(ok.__status).toBe(200);
+    }
+
+    const blockAll = makeEnv({ BLOCKED_ATTACHMENT_EXT: "*" }).env;
+    const badBlockAll = await apiJson(blockAll, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "README", content_b64: b64("hi") }],
+    });
+    expect([badBlockAll.__status, badBlockAll.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+
+    const both = makeEnv({ ALLOWED_ATTACHMENT_EXT: "pdf,txt", BLOCKED_ATTACHMENT_EXT: "txt" }).env;
+    const blockedWins = await apiJson(both, "POST", "/api/send", {
+      to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "notes.txt", content_b64: b64("hi") }],
+    });
+    expect([blockedWins.__status, blockedWins.code]).toEqual([400, "ATTACHMENT_TYPE_BLOCKED"]);
+    const allowedPasses = await apiJson(both, "POST", "/api/send", {
       to: "a@example.net", subject: "s", text: "t", attachments: [{ filename: "doc.pdf", content_b64: b64("%PDF") }],
     });
-    expect(okDash.__status).toBe(200);
+    expect(allowedPasses.__status).toBe(200);
   });
 });
 
@@ -167,7 +214,7 @@ describe("forward", () => {
   });
 
   it("tells the caller to drop attachments when a forwarded one is blocked", async () => {
-    const { env, sent } = makeEnv();
+    const { env, sent } = makeEnv({ BLOCKED_ATTACHMENT_EXT: "js" });
     await deliver(env, eml({ from: "a@vendor.example", attachments: [{ filename: "run.js", type: "text/javascript", content: "x" }] }));
     const orig = await latest(env);
     const r = await apiJson(env, "POST", "/api/send", { forward_id: orig.id, to: "a@example.net" });

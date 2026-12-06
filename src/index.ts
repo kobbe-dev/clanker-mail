@@ -17,6 +17,7 @@ export interface Env {
   DAILY_SEND_LIMIT?: string;
   FORWARD_TO?: string;
   ALLOWED_ATTACHMENT_EXT?: string;
+  BLOCKED_ATTACHMENT_EXT?: string;
 }
 
 const db = (env: Env) => Db.of(env.MAILBOX);
@@ -32,7 +33,6 @@ const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk"
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
-const DEFAULT_ALLOWED_EXT = "pdf,txt,md,csv,json,xml,png,jpg,jpeg,gif,webp,svg,doc,docx,xls,xlsx,ppt,pptx,zip,ics";
 const TRASH_RETENTION_MS = 30 * 86_400_000;
 
 // ---------------------------------------------------------------- helpers
@@ -469,19 +469,27 @@ function sendLimit(env: Env): number | null {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
 }
 
-/** Allowed attachment extensions: null = all ("*"), [] = none ("none"), else allowlist. */
+/** Allowed attachment extensions: null = all (empty, "-", "*", or "all"), [] = none ("none"), else allowlist. */
 function allowedAttachmentExt(env: Env): string[] | null {
   const v = (env.ALLOWED_ATTACHMENT_EXT ?? "").trim();
-  if (/^\*$/.test(v)) return null;
+  if (!v || /^(\*|all|-)$/i.test(v)) return null;
   if (/^none$/i.test(v)) return [];
-  return parseList(setting(v) || DEFAULT_ALLOWED_EXT).map((e) => e.replace(/^\./, ""));
+  return parseList(v).map((e) => e.replace(/^\.+/, "")).filter(Boolean);
+}
+
+/** Blocked attachment extensions: "*" = all ("*" or "all"), [] = none (unset, "none", or "-"), else exclusion list. */
+function blockedAttachmentExt(env: Env): string[] | "*" {
+  const v = (env.BLOCKED_ATTACHMENT_EXT ?? "").trim();
+  if (/^(\*|all)$/i.test(v)) return "*";
+  return parseList(v).map((e) => e.replace(/^\.+/, "")).filter(Boolean);
 }
 
 const MAX_RECIPIENTS = 50; // Cloudflare Email Sending per-message limit
 
-function extOf(filename: string): string {
-  const i = filename.lastIndexOf(".");
-  return i > 0 ? filename.slice(i + 1).toLowerCase() : "";
+function extOf(filename: string, allowLeadingDot = false): string {
+  const s = filename.replace(/[\s.]+$/, "");
+  const i = s.lastIndexOf(".");
+  return (allowLeadingDot ? i >= 0 : i > 0) ? s.slice(i + 1).toLowerCase() : "";
 }
 
 function decodeBase64(b64: string): Uint8Array {
@@ -498,7 +506,7 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
-/** Check count, total size, names and allowed extensions. Throws HttpError. */
+/** Check count, total size, names, and allowed/blocked extensions. Throws HttpError. */
 function checkAttachments(env: Env, atts: OutAttachment[], tooLargeCode = "ATTACHMENTS_TOO_LARGE"): void {
   if (atts.length > MAX_ATTACHMENTS) {
     throw new HttpError(400, `too many attachments (${atts.length} > ${MAX_ATTACHMENTS})`, "TOO_MANY_ATTACHMENTS");
@@ -509,16 +517,28 @@ function checkAttachments(env: Env, atts: OutAttachment[], tooLargeCode = "ATTAC
     throw new HttpError(413, `attachments total ${total} bytes > ${MAX_ATTACH_BYTES}${hint}`, tooLargeCode);
   }
   const allowed = allowedAttachmentExt(env);
+  const blocked = blockedAttachmentExt(env);
   for (const a of atts) {
-    if (!a.filename || a.filename.length > 200 || /[\/\\]/.test(a.filename) || /[\x00-\x1f]/.test(a.filename)) {
+    if (
+      !a.filename ||
+      a.filename.length > 200 ||
+      /[\/\\]/.test(a.filename) ||
+      /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/.test(a.filename)
+    ) {
       throw new HttpError(400, `bad attachment filename ${JSON.stringify(a.filename)}`, "BAD_ATTACHMENT");
     }
-    if (allowed !== null) {
-      const ext = extOf(a.filename);
-      if (!ext || !allowed.includes(ext)) {
-        const label = ext ? `.${ext}` : "(no extension)";
-        throw new HttpError(400, `attachment type ${label} is not allowed`, "ATTACHMENT_TYPE_BLOCKED");
-      }
+    const ext = extOf(a.filename);
+    if (allowed !== null && (!ext || !allowed.includes(ext))) {
+      const label = ext ? `.${ext}` : "(no extension)";
+      throw new HttpError(400, `attachment type ${label} is not allowed`, "ATTACHMENT_TYPE_BLOCKED");
+    }
+    if (blocked === "*") {
+      const label = ext ? `.${ext}` : "(no extension)";
+      throw new HttpError(400, `attachment type ${label} is not allowed`, "ATTACHMENT_TYPE_BLOCKED");
+    }
+    const blockedExt = ext || extOf(a.filename, true);
+    if (blockedExt && blocked.includes(blockedExt)) {
+      throw new HttpError(400, `attachment type .${blockedExt} is not allowed`, "ATTACHMENT_TYPE_BLOCKED");
     }
   }
 }

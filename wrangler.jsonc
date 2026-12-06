@@ -14,7 +14,8 @@
   //   FROM_NAME               display name for outbound mail (default: capitalized local-part of AGENT_EMAIL)
   //   ALLOWED_RECIPIENTS      restrict who the agent can email; "none" disables sending (default: anyone)
   //   DAILY_SEND_LIMIT        max outbound recipients per rolling 24h (default: unlimited)
-  //   ALLOWED_ATTACHMENT_EXT  comma-separated allowed extensions, "*" for all, "none" for none
+  //   ALLOWED_ATTACHMENT_EXT  comma-separated allowed extensions, or "none" to block all (default: all)
+  //   BLOCKED_ATTACHMENT_EXT  comma-separated blocked extensions, e.g. "exe,bat,cmd,sh,js" (default: none)
   //   FORWARD_TO              forward a copy of every inbound mail to a verified Email Routing address
   //   API_TOKEN               admin token (16+ chars) for headless `clanker-mail login --token`
   "secrets": {
