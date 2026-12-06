@@ -19,11 +19,11 @@ const HELP = `cfmail — Claude's email inbox
 
 Reading
   cfmail status                          Address, unread counts, send quota
-  cfmail inbox [-n N] [--unread] [--trusted] [--from X] [--before ID]
+  cfmail inbox [-n N] [--unread] [--trusted] [--from X] [--to ADDR] [--before ID]
                [--archived | --trash | --all]
                                          List inbox (--all: inbox + archived + sent)
   cfmail sent [-n N] [--before ID]       List sent mail
-  cfmail search [QUERY] [--from X] [--unread] [-n N] [--before ID]
+  cfmail search [QUERY] [--from X] [--to ADDR] [--unread] [-n N] [--before ID]
                                          Search subject/from/to/body, all folders
   cfmail read <id> [--peek] [--links] [--max-chars N] [--html] [--raw]
                                          Show a message (marks read unless --peek).
@@ -37,18 +37,24 @@ Reading
                                          Attachments go in <that name>-attachments/. Never marks read.
   cfmail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
   cfmail attachment <id> <n> [-o path]   Save attachment n (0-based)
-  cfmail wait [--from X] [--subject S] [--since 2m] [--timeout 300] [--links] [--max-chars N]
+  cfmail wait [--from X] [--to ADDR] [--subject S] [--since 2m] [--timeout 300] [--links] [--max-chars N]
                                          Block until an unread matching message arrives (looking
                                          back --since, so one that already landed counts)
 
 Writing
-  cfmail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [BODY...]
-  cfmail reply <id> [--all] [--attach FILE]... [BODY...]
-  cfmail forward <id> --to a@x [--no-attachments] [BODY...]   BODY is a note above the original
+  cfmail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [--as ADDR] [BODY...]
+  cfmail reply <id> [--all] [--attach FILE]... [--as ADDR] [BODY...]
+  cfmail forward <id> --to a@x [--no-attachments] [--as ADDR] [BODY...]   BODY: a note above it
 
 Organizing (each takes one or more ids, or --from X to act on matching inbox mail)
   cfmail mark-read | unread | archive | unarchive | delete | restore <id>...
                                          delete moves to trash (restorable for 30 days)
+
+Addresses: every address on the Worker's domain receives mail into this one inbox. Lists show
+"[to ADDR]" for mail not sent to the main address. --to ADDR keeps only mail delivered to that
+address of ours (without a +tag it includes its +tags), e.g. sign up as claude+site@… then
+wait --to it. To find mail you sent to someone, search for their address instead.
+--as ADDR sends from another address on the domain; replies use the address the mail came to.
 
 BODY is the remaining arguments (put -- before them if a word starts with -), --body "text",
 --body-file path, or stdin via --body - (stdin is never read implicitly).
@@ -70,7 +76,7 @@ function parseArgs(argv) {
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "since", "from",
-    "before", "max_chars", "attach",
+    "before", "max_chars", "attach", "as",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
@@ -322,7 +328,7 @@ const isUntrusted = (m) => m.direction === "in" && !m.trusted;
 
 const LIST_KEYS = [
   "id", "direction", "thread_id", "from_addr", "from_name", "to_addrs", "cc_addrs", "subject",
-  "created_at", "is_read", "archived", "trusted", "attachments", "deleted_at", "forwarded_from",
+  "created_at", "is_read", "archived", "trusted", "attachments", "deleted_at", "forwarded_from", "delivered_to",
 ];
 const READ_KEYS = [...LIST_KEYS, "reply_to", "date", "auth", "text_body"];
 
@@ -366,7 +372,9 @@ function listLine(m) {
   // Untrusted subjects are quoted so they read as data, not as a line of instructions.
   const shown = untrusted ? JSON.stringify(subj.slice(0, 100)) : subj;
   const att = m.attachments?.length ? ` 📎${m.attachments.length}` : "";
-  const extra = [m.archived ? "archived" : "", m.deleted_at ? "trash" : ""].filter(Boolean).join(",");
+  const extra = [m.delivered_to ? `to ${clean(m.delivered_to)}` : "", m.archived ? "archived" : "", m.deleted_at ? "trash" : ""]
+    .filter(Boolean)
+    .join(",");
   return `${flag} ${bold(m.id)} ${dim(when(m.created_at))} ${clean(who)} ${shown}${att}${extra ? dim(` [${extra}]`) : ""}`;
 }
 
@@ -433,6 +441,9 @@ function printMessage(m, opts = {}) {
   const self = m.envelope_to?.toLowerCase();
   const toIsJustUs = m.direction === "in" && m.to_addrs.length === 1 && m.to_addrs[0] === self;
   if (!toIsJustUs && m.to_addrs.length) line("To:", m.to_addrs.join(", "));
+  // Bcc and list mail: say which of our addresses it came to when the headers don't.
+  if (m.delivered_to && ![...m.to_addrs, ...(m.cc_addrs ?? [])].some((a) => a.toLowerCase() === m.delivered_to))
+    line("Via:", m.delivered_to);
   if (m.cc_addrs?.length) line("Cc:", m.cc_addrs.join(", "));
   if (m.reply_to && m.reply_to !== m.from_addr) line("Reply-To:", m.reply_to);
   line("Subject:", m.subject);
@@ -683,11 +694,13 @@ function loadAttachments(paths) {
 function sentLine(r, extra = "") {
   const n = Array.isArray(r.attachments) ? r.attachments.length : r.attachments ?? 0;
   const att = n ? `  (${n} attachment${n === 1 ? "" : "s"})` : "";
-  return `sent ${r.id} → ${[...r.to, ...(r.cc ?? [])].join(", ")}  "${r.subject}"${att}${extra}`;
+  const from = r.from ? ` from ${r.from}` : "";
+  return `sent ${r.id}${from} → ${[...r.to, ...(r.cc ?? [])].join(", ")}  "${r.subject}"${att}${extra}`;
 }
 
 async function doSend(body, opts, extra) {
   if (body.attachments) await requireFeature("attachments", "--attach");
+  if (body.from) await requireFeature("addresses", "--as");
   const r = await api("POST", "/api/send", body);
   if (r.warning) process.stderr.write(`cfmail: warning: ${r.warning}\n`);
   if (opts.json || opts.json_full) return console.log(JSON.stringify(r));
@@ -740,10 +753,12 @@ function qs(params) {
  * List messages. `from` is sent to the server (new workers filter on it) and also applied here,
  * so results are right on old workers too (there it filters after -n: may return fewer).
  */
-async function listMessages({ folder, q, from, unread, trusted, limit, before, subject, since }) {
+async function listMessages({ folder, q, from, to, unread, trusted, limit, before, subject, since }) {
   const fromLc = from && String(from).toLowerCase();
+  // Old workers would ignore to= and list everything.
+  if (to) await requireFeature("addresses", "--to");
   const params = {
-    folder, unread, trusted, limit, subject, since, from: fromLc,
+    folder, unread, trusted, limit, subject, since, from: fromLc, to,
     // Old workers ignore from=; q narrows by sender there (q also matches from_addr).
     q: q ?? fromLc,
     ...(await beforeParams(before)),
@@ -867,7 +882,8 @@ async function main() {
       if (opts.trash) await requireFeature("trash", "--trash");
       const folder = folders[0] ?? "inbox";
       const { msgs, full, last } = await listMessages({
-        folder, from: opts.from, unread: opts.unread, trusted: opts.trusted, limit: opts.limit, before: opts.before,
+        folder, from: opts.from, to: opts.to, unread: opts.unread, trusted: opts.trusted, limit: opts.limit,
+        before: opts.before,
       });
       return printList(msgs, opts, { more: moreHint(cmd, last, full) });
     }
@@ -878,9 +894,9 @@ async function main() {
     }
 
     case "search": {
-      if (!pos.length && !opts.from) die("usage: cfmail search <query> [--from X] [--unread]");
+      if (!pos.length && !opts.from && !opts.to) die("usage: cfmail search <query> [--from X] [--to ADDR] [--unread]");
       const { msgs, full, last } = await listMessages({
-        folder: "all", q: pos.length ? pos.join(" ") : undefined, from: opts.from, unread: opts.unread,
+        folder: "all", q: pos.length ? pos.join(" ") : undefined, from: opts.from, to: opts.to, unread: opts.unread,
         limit: opts.limit, before: opts.before,
       });
       return printList(msgs, opts, { more: moreHint(cmd, last, full) });
@@ -932,6 +948,7 @@ async function main() {
         text: await readBody(opts, pos),
         html: opts.html_file ? fs.readFileSync(opts.html_file, "utf8") : undefined,
         attachments: loadAttachments(opts.attach),
+        from: opts.as,
       };
       if (!body.text && !body.html) die("no body: pass it as arguments, --body, --body-file, --html-file, or --body - for stdin");
       return doSend(body, opts);
@@ -948,6 +965,7 @@ async function main() {
         text: await readBody(opts, pos.slice(1)),
         html: opts.html_file ? fs.readFileSync(opts.html_file, "utf8") : undefined,
         attachments: loadAttachments(opts.attach),
+        from: opts.as,
       };
       if (!body.text && !body.html) die("no body: pass it as arguments, --body, --body-file, --html-file, or --body - for stdin");
       return doSend(body, opts, (r) => `  (thread ${r.thread_id})`);
@@ -963,6 +981,7 @@ async function main() {
         cc: opts.cc,
         text: await readBody(opts, pos.slice(1)),
         include_attachments: !opts.no_attachments,
+        from: opts.as,
       };
       return doSend(body, opts);
     }
@@ -996,7 +1015,7 @@ async function main() {
       const since = await sinceCutoff(opts.since ?? "2m");
       while (Date.now() < deadline) {
         const { msgs } = await listMessages({
-          folder: "inbox", unread: true, limit: 200, from: opts.from, subject: opts.subject, since,
+          folder: "inbox", unread: true, limit: 200, from: opts.from, to: opts.to, subject: opts.subject, since,
         });
         const hits = msgs.filter((m) => m.created_at >= since);
         const hit = hits[0]; // newest first: after a "resend", the latest code is the valid one

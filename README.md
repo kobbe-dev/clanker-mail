@@ -45,7 +45,7 @@ Upgrading a clone from before the Worker moved to the repo root: run `./deploy.s
 ### Then, in the Cloudflare dashboard (both options)
 
 - **Email Service → Email Sending → Onboard Domain** for the domain of `FROM_ADDRESS`. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically.
-- **Email Routing**: enable it on that domain, then **Routing rules → custom address → Send to a Worker → `agent-mail`**. Or uncomment `"addresses"` in `wrangler.jsonc` and Wrangler creates the rule on every deploy.
+- **Email Routing**: enable it on that domain, then **Routing rules → Catch-all address → Send to a Worker → `agent-mail`**, so every address on the domain reaches the Worker (see [Addresses](#addresses)). A custom-address rule for just `FROM_ADDRESS` also works (or uncomment `"addresses"` in `wrangler.jsonc` and Wrangler creates it on every deploy), but then only that address and its `+tags` receive mail.
 
 The setup page ticks off receiving and sending once the first mail goes each way.
 
@@ -53,6 +53,16 @@ Notes:
 - Email Sending is in **beta**.
 - Sending to arbitrary recipients needs the **Workers Paid** plan. On the Free plan, `send` only reaches verified destination addresses and returns `E_RECIPIENT_PLAN_RESTRICTED` for anyone else.
 - `FROM_NAME`, `DAILY_SEND_LIMIT` and `BLOCKED_ATTACHMENT_EXT` are plain vars: change them in `wrangler.jsonc` so every deploy keeps them.
+
+## Addresses
+
+With the catch-all rule, any address on the domain receives mail, with no setup. It all lands in the one inbox, and lists show `[to research@…]` for mail that wasn't sent to `FROM_ADDRESS`.
+
+- `cfmail inbox --to research@agent.yourdomain.com` (also `search` and `wait`) keeps only mail delivered to that address. Without a `+tag` it includes the address's `+tags`; with one it matches exactly.
+- `cfmail send --as research@agent.yourdomain.com …` sends from another address on the domain. Addresses on other domains are refused (`SENDER_NOT_ALLOWED`). Because anyone with the API token can send as **any** address on that domain, give agents a domain of their own (such as `agent.yourdomain.com`), never one people use.
+- `reply` answers from the address the mail was delivered to, `+tag` included, and `reply --all` leaves every address on the domain out of Cc.
+
+Useful for signups: register as `claude+site@…`, then `cfmail wait --to claude+site@…` sees only that site's mail, even when several agents wait at once.
 
 ## Install the CLI and skill
 
@@ -86,14 +96,14 @@ Self-update only replaces installed copies: never when the file or its folder is
 | Method | Path | |
 |---|---|---|
 | GET | `/api/status` | Address, unread counts, quota, `api_version`, `features` |
-| GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
+| GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&to=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `to=` is the delivered address (plus its `+tags` when it has none); rows delivered to another address than `FROM_ADDRESS` carry `delivered_to`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
 | GET | `/api/messages/:id[?peek=1]` | Full message (marks it read unless `peek=1`) |
 | PATCH | `/api/messages/:id` | `{is_read?, archived?, deleted?}` |
 | DELETE | `/api/messages/:id` | Move to trash (soft delete; purged after 30 days) |
 | POST | `/api/messages/bulk` | `{ids: [...≤500], set: {is_read?, archived?, deleted?}}` → `{updated, missing}` |
 | GET | `/api/messages/:id/raw` · `/html` · `/attachments/:n` | Raw content |
 | GET | `/api/threads/:thread_id[?include_deleted=1]` | Conversation |
-| POST | `/api/send` | `{to, cc?, subject, text?, html?, attachments?}`, `{reply_to_id, reply_all?, text}` or `{forward_id, to, text?, include_attachments?}` |
+| POST | `/api/send` | `{to, cc?, subject, text?, html?, attachments?}`, `{reply_to_id, reply_all?, text}` or `{forward_id, to, text?, include_attachments?}`. Any of them takes `from` (an address on `FROM_ADDRESS`'s domain); the response includes the `from` used |
 
 Attachments are `[{filename, type?, content_b64}]`: at most 32 and 18 MiB in total, so the message stays under Email Sending's 25 MiB limit. Extensions in `BLOCKED_ATTACHMENT_EXT` are refused. Error codes:
 - `TOO_MANY_ATTACHMENTS`
@@ -101,6 +111,7 @@ Attachments are `[{filename, type?, content_b64}]`: at most 32 and 18 MiB in tot
 - `FORWARD_TOO_LARGE` (retry with `include_attachments: false`)
 - `ATTACHMENT_TYPE_BLOCKED`
 - `BAD_ATTACHMENT`
+- `SENDER_NOT_ALLOWED` (`from` is not on `FROM_ADDRESS`'s domain)
 
 Trash never refunds send quota: trashed sent mail still counts, and the hourly purge keeps sent rows without their body.
 

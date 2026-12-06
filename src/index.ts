@@ -17,9 +17,9 @@ export interface Env {
 
 const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
-  date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from`;
-const API_VERSION = 2;
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk"];
+  date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
+const API_VERSION = 3;
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses"];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -372,6 +372,7 @@ interface SendBody {
   html?: string;
   reply_to_id?: string; // our message id to reply to
   reply_all?: boolean;
+  from?: string; // another address on FROM_ADDRESS's domain, e.g. research@ or claude+signup@
   forward_id?: string; // our message id to forward
   include_attachments?: boolean; // forward only, default true
   attachments?: AttachmentIn[];
@@ -396,12 +397,25 @@ function asList(v: string | string[] | undefined): string[] {
   return (Array.isArray(v) ? v : v.split(",")).map((s) => s.trim().toLowerCase()).filter(Boolean);
 }
 
-/** Lowercase and drop a +tag, so claude+x@d and Claude@d compare equal. */
-function normAddr(a: string): string {
-  const s = a.trim().toLowerCase();
-  const at = s.lastIndexOf("@");
-  if (at < 0) return s;
-  return s.slice(0, at).split("+")[0] + s.slice(at);
+const ATEXT = "[a-z0-9!#$%&'*/=?^_`{|}~+-]";
+const LOCAL_RE = new RegExp(`^${ATEXT}+(\\.${ATEXT}+)*$`); // dot-atom local part (RFC 5322)
+
+/**
+ * `addr` lowercased if it is a plain address on FROM_ADDRESS's domain, else null. Any such address can
+ * send: an Email Routing catch-all delivers every address on the domain to this Worker.
+ */
+function ownAddress(env: Env, addr: unknown): string | null {
+  if (typeof addr !== "string") return null;
+  const parts = addr.trim().toLowerCase().split("@");
+  const domain = setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  const ok = parts.length === 2 && domain && parts[1] === domain && parts[0].length <= 64 && LOCAL_RE.test(parts[0]);
+  return ok ? parts.join("@") : null;
+}
+
+/** Adds `delivered_to` when mail went to an address other than FROM_ADDRESS (lists drop envelope_to). */
+function withDelivered(env: Env, r: Row): Row {
+  const to = r.envelope_to;
+  return to && to !== setting(env.FROM_ADDRESS).toLowerCase() ? { ...r, delivered_to: to } : r;
 }
 
 function sendLimit(env: Env): number {
@@ -547,7 +561,15 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   const headers: Record<string, string> = {};
   const fromAddress = setting(env.FROM_ADDRESS);
   if (!fromAddress.includes("@")) throw new HttpError(500, "FROM_ADDRESS is not set on the Worker", "NOT_CONFIGURED");
-  const self = fromAddress.toLowerCase();
+  let self = fromAddress.toLowerCase();
+  if (body.from !== undefined && body.from !== null && body.from !== "") {
+    const own = ownAddress(env, body.from);
+    if (!own) {
+      const domain = self.split("@")[1];
+      throw new HttpError(403, `can only send from an address @${domain}, not '${body.from}'`, "SENDER_NOT_ALLOWED");
+    }
+    self = own;
+  }
   const warnings: string[] = [];
 
   let attachments = attachmentsFromBody(body.attachments);
@@ -583,6 +605,8 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   if (body.reply_to_id) {
     const orig = await getMessage(env, body.reply_to_id);
     threadId = orig.thread_id;
+    // Answer from the address the conversation used, so research@ and claude+signup@ mail is answered as such.
+    if (!body.from) self = ownAddress(env, orig.direction === "in" ? orig.envelope_to : orig.from_addr) ?? self;
     if (!to.length) {
       to =
         orig.direction === "in"
@@ -590,14 +614,13 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
           : JSON.parse(orig.to_addrs);
     }
     if (body.reply_all && !cc.length) {
-      // Never cc ourselves, including the alias the original was delivered to.
-      const mine = new Set([normAddr(self), ...(orig.envelope_to ? [normAddr(orig.envelope_to)] : [])]);
+      // Never cc ourselves: with a catch-all, every address on our domain is ours.
+      const domain = `@${self.split("@")[1]}`;
       const others = [...JSON.parse(orig.to_addrs), ...JSON.parse(orig.cc_addrs)] as string[];
-      // normAddr (drops +tags) only for spotting our own aliases; others dedupe on exact address.
       const seen = new Set(to.map((a) => a.toLowerCase()));
       cc = others.filter((a) => {
         const lower = a.toLowerCase();
-        if (mine.has(normAddr(a)) || seen.has(lower)) return false;
+        if (lower.endsWith(domain) || seen.has(lower)) return false;
         seen.add(lower);
         return true;
       });
@@ -670,7 +693,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
   let result: EmailSendResult;
   try {
     result = await env.EMAIL.send({
-      from: { email: fromAddress, name: env.FROM_NAME || "Claude" },
+      from: { email: self, name: env.FROM_NAME || "Claude" },
       to,
       ...(cc.length ? { cc } : {}),
       subject,
@@ -720,6 +743,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
     id,
     thread_id: threadId ?? id,
     message_id: messageId,
+    from: self,
     to,
     cc,
     subject,
@@ -887,6 +911,20 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       where.push(`from_addr LIKE ? ESCAPE '\\'`);
       binds.push(`%${likeEscape(from.toLowerCase())}%`);
     }
+    const to = p.get("to");
+    if (to) {
+      // The address mail was delivered to. Without a +tag it also matches its +tags: research@ ⊇ research+x@.
+      const addr = to.trim().toLowerCase();
+      const at = addr.lastIndexOf("@");
+      if (at <= 0) throw new HttpError(400, `bad 'to' '${to}' (a full address, e.g. research@your.domain)`);
+      if (!addr.slice(0, at).includes("+")) {
+        where.push(`(envelope_to = ? OR envelope_to LIKE ? ESCAPE '\\')`);
+        binds.push(addr, `${likeEscape(addr.slice(0, at))}+%${likeEscape(addr.slice(at))}`);
+      } else {
+        where.push(`envelope_to = ?`);
+        binds.push(addr);
+      }
+    }
     const subject = p.get("subject");
     if (subject) {
       where.push(`subject LIKE ? ESCAPE '\\'`);
@@ -912,7 +950,10 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
     const sql = `SELECT ${LIST_COLUMNS} FROM messages WHERE ${where.join(" AND ")}
       ORDER BY created_at DESC, id DESC LIMIT ?`;
     const rows = await env.DB.prepare(sql).bind(...binds, limit).all<Row>();
-    const messages = rows.results.map(decodeRow);
+    const messages = rows.results.map((r) => {
+      const { envelope_to, ...rest } = withDelivered(env, decodeRow(r));
+      return rest;
+    });
     const last = messages[messages.length - 1];
     return json({
       messages,
@@ -936,7 +977,7 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       .bind(parts[2])
       .all<Row>();
     if (!rows.results.length) throw new HttpError(404, `no thread ${parts[2]}`);
-    return json({ thread_id: parts[2], messages: rows.results.map(decodeRow) });
+    return json({ thread_id: parts[2], messages: rows.results.map((r) => withDelivered(env, decodeRow(r))) });
   }
 
   if (parts[1] === "messages" && parts[2]) {
@@ -949,7 +990,7 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
         await env.DB.prepare(`UPDATE messages SET is_read = 1 WHERE id = ?`).bind(id).run();
         row.is_read = 1;
       }
-      return json(decodeRow(row));
+      return json(withDelivered(env, decodeRow(row)));
     }
 
     if (!sub && method === "DELETE") {

@@ -109,5 +109,5 @@ echo "Setup checklist:                                      $url"
 echo
 echo "Remaining manual steps (dashboard), unless already done:"
 echo "  1. Email Service > Email Sending > Onboard Domain  (the domain of FROM_ADDRESS)"
-echo "  2. Email Routing > Routing rules > Custom address > Action 'Send to a Worker' > agent-mail"
+echo "  2. Email Routing > Routing rules > Catch-all address > Action 'Send to a Worker' > agent-mail"
 echo "     (or set \"addresses\" in wrangler.jsonc and Wrangler creates the rule on deploy)"

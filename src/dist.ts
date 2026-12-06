@@ -75,7 +75,7 @@ a { color:inherit; }
 <ul>${rows}</ul>
 <h2>In the Cloudflare dashboard</h2>
 <ul>
-<li><span class="mark">1</span><div><b>Receiving</b><p>Your domain → <b>Email Routing</b>: enable it, then add a routing rule for the address with the action <b>Send to a Worker</b> → this Worker (or set <code>addresses</code> in <code>wrangler.jsonc</code>).</p></div></li>
+<li><span class="mark">1</span><div><b>Receiving</b><p>Your domain → <b>Email Routing</b>: enable it, then set the <b>Catch-all address</b> rule to <b>Send to a Worker</b> → this Worker, so every address on the domain gets mail (or add a rule for just your address, or set <code>addresses</code> in <code>wrangler.jsonc</code>).</p></div></li>
 <li><span class="mark">2</span><div><b>Sending</b><p><b>Email Service → Email Sending → Onboard Domain</b> for the domain of the from address. Sending to anyone other than verified addresses needs the Workers Paid plan.</p></div></li>
 </ul>
 <p class="sub" style="margin-top:16px;font-size:14px">Then check with <code>cfmail status</code>, and send it a test mail. Uptime checks: <code>/health</code>.</p>

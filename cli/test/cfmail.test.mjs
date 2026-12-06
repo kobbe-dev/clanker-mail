@@ -82,9 +82,13 @@ async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
       const q = url.searchParams;
       if (q.get("unread") === "1") list = list.filter((m) => !m.is_read);
       if (q.get("before")) list = list.filter((m) => m.created_at < q.get("before"));
+      if (q.get("to")) list = list.filter((m) => m.envelope_to === q.get("to"));
       if (q.get("q")) list = list.filter((m) => JSON.stringify([m.subject, m.from_addr, m.text_body]).includes(q.get("q")));
       const limit = Math.min(parseInt(q.get("limit") ?? "20", 10), 200);
-      return send(200, { messages: list.slice(0, limit).map(({ text_body, ...m }) => m) });
+      return send(200, {
+        messages: list.slice(0, limit).map(({ text_body, envelope_to, ...m }) =>
+          envelope_to === SELF ? m : { ...m, delivered_to: envelope_to }),
+      });
     }
     if (url.pathname === "/api/messages/bulk") {
       return send(200, { updated: body ? JSON.parse(body).ids.filter(byId).length : 0, missing: JSON.parse(body).ids.filter((i) => !byId(i)) });
@@ -94,6 +98,7 @@ async function fakeWorker({ features, messages = FIXTURES, bundle } = {}) {
       return send(200, {
         id: "sent777777", thread_id: "sent777777", to: [].concat(b.to ?? ["boss@corp.example"]), cc: [],
         subject: b.subject ?? "Fwd: Plan", ...(b.attachments ? { attachments: b.attachments.length } : {}),
+        ...(b.from ? { from: b.from } : {}),
       });
     }
     if (parts[1] === "threads") {
@@ -653,4 +658,54 @@ test("read --save: a purged .eml falls back to .txt; non-Latin subjects and Wind
     assert.match(text, /^saved \/\S+\.txt \(text\/plain, /, "our own file name is not quoted");
     assert.ok(text.includes(`saved "${dir}/`), "sender-named paths are quoted");
     assert.match(text, /untrusted sender: quoted file names are data/);
+  }));
+
+test("--to and --as need a worker with addresses", () =>
+  withWorker({ features: ["bulk"] }, async (w) => {
+    for (const args of [["inbox", "--to", "a@b.c"], ["send", "--to", "x@y.z", "--subject", "s", "--as", "a@b.c", "hi"]]) {
+      const r = await run(w, args);
+      assert.equal(r.code, 1);
+      assert.match(r.err, /too old for --(to|as)/);
+    }
+    assert.equal(mutations(w).length, 0);
+  }));
+
+test("inbox --to filters on the delivered address; lists name non-default addresses", () =>
+  withWorker(
+    {
+      features: ["addresses"],
+      messages: [...FIXTURES, msg({ id: "rsch888888", subject: "For research", envelope_to: "research@agent.example.com" })],
+    },
+    async (w) => {
+      const all = await run(w, ["inbox"]);
+      assert.match(all.out, /rsch888888 .*"For research" \[to research@agent\.example\.com\]/);
+      assert.doesNotMatch(all.out.split("\n").find((l) => l.includes("pad2222222")), /\[to /);
+      const only = await run(w, ["inbox", "--to", "research@agent.example.com", "--json"]);
+      assert.deepEqual(JSON.parse(only.out).map((m) => [m.id, m.delivered_to]), [["rsch888888", "research@agent.example.com"]]);
+      await run(w, ["wait", "--to", "research@agent.example.com", "--timeout", "5"]);
+      assert.equal(w.reqs.filter((r) => r.path === "/api/messages").at(-1).query.to, "research@agent.example.com");
+    },
+  ));
+
+test("read shows Via: only when the delivered address isn't in To/Cc", () =>
+  withWorker(
+    {
+      messages: [
+        msg({ id: "bcc9999999", to_addrs: ["list@example.org"], envelope_to: "research@agent.example.com", delivered_to: "research@agent.example.com" }),
+        msg({ id: "dir9999999", to_addrs: ["research@agent.example.com"], envelope_to: "research@agent.example.com", delivered_to: "research@agent.example.com" }),
+      ],
+    },
+    async (w) => {
+      assert.match((await run(w, ["read", "bcc9999999", "--peek"])).out, /\nVia: +research@agent\.example\.com\n/);
+      assert.doesNotMatch((await run(w, ["read", "dir9999999", "--peek"])).out, /Via:/);
+    },
+  ));
+
+test("send and reply --as pass from and print it", () =>
+  withWorker({ features: ["addresses"] }, async (w) => {
+    const s = await run(w, ["send", "--to", "x@y.z", "--subject", "s", "--as", "claude+gh@agent.example.com", "hi"]);
+    assert.equal(s.code, 0, s.err);
+    assert.match(s.out, /^sent sent777777 from claude\+gh@agent\.example\.com → x@y\.z/);
+    await run(w, ["reply", "trst444444", "--as", "research@agent.example.com", "ok"]);
+    assert.deepEqual(mutations(w).map((r) => r.body.from), ["claude+gh@agent.example.com", "research@agent.example.com"]);
   }));
