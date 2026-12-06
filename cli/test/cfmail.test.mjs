@@ -428,8 +428,14 @@ test("wait: a held request that times out exits 3 with the same message", () =>
 test("wait: an older Worker without the wait feature is polled, without wait_ms", () => {
   const messages = [];
   return withWorker({ features: WAIT_FEATURES.filter((f) => f !== "wait"), messages }, async (w) => {
-    setTimeout(() => messages.push(msg({ id: "new3333333", subject: "late", created_at: new Date().toISOString() })), 300);
+    // The mail lands once the CLI has made its first check, however long it took to start.
+    const land = setInterval(() => {
+      if (!listReqs(w).length) return;
+      clearInterval(land);
+      messages.push(msg({ id: "new3333333", subject: "late", created_at: new Date().toISOString() }));
+    }, 10);
     const r = await run(w, ["wait", "--subject", "late", "--timeout", "8"]);
+    clearInterval(land);
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /^new3333333 /);
     const lists = listReqs(w);

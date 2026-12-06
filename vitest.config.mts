@@ -18,5 +18,7 @@ export default defineConfig({
       },
     }),
   ],
-  test: { include: ["test/**/*.test.ts"] },
+  // Every file talks to the one mailbox Durable Object and clears it between tests, so files that ran
+  // at once would delete each other's rows mid-test.
+  test: { include: ["test/**/*.test.ts"], fileParallelism: false },
 });

@@ -214,7 +214,9 @@ describe("devices", () => {
     const a = await mint("a");
     await mint("b");
     const r: any = await (await api(env, "GET", "/api/devices", undefined, a.token)).json();
-    expect(r.devices.map((d: any) => [d.name, d.current, d.approved_by])).toEqual([["a", true, "admin-token"], ["b", false, "admin-token"]]);
+    // Minted in the same millisecond, the two can list in either order (ties break on a random id).
+    const listed = r.devices.map((d: any) => [d.name, d.current, d.approved_by]).sort();
+    expect(listed).toEqual([["a", true, "admin-token"], ["b", false, "admin-token"]]);
     expect(JSON.stringify(r)).not.toContain("token_hash");
   });
 
