@@ -53,7 +53,7 @@ Needs Node 18+. Replace with your Worker's URL:
 curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 ```
 
-This installs `clanker-mail` to `~/.local/bin` and the Claude Code skill to `~/.claude/skills/email`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
+This installs `clanker-mail` to `~/.local/bin` and the email skill to `~/.claude/skills/email` and `~/.agents/skills/email`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
 
 Finally, verify everything works end-to-end:
 
@@ -118,16 +118,19 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 ### Deploy from a clone
 
 ```bash
-cp config.example.env config.env   # fill in AGENT_EMAIL and ACCESS_EMAILS
+npm install
 npx wrangler login
-./deploy.sh
+npx wrangler r2 bucket create clanker-mail
+npx wrangler secret put AGENT_EMAIL
+npx wrangler secret put ACCESS_EMAILS
+npm run deploy
 ```
-
-`deploy.sh` creates the R2 bucket, uploads your settings as secrets, generates an `API_TOKEN` (printed once), and logs your machine in. Subsequent deploys can just run `npm run deploy`.
 
 ### Update
 
-- **Deploy button copy:** `git pull https://github.com/tordrt/clanker-mail main && git push` (Workers Builds redeploys automatically).
+`clanker-mail status` checks for new releases daily (cached) and notifies you when a newer Worker is available. Run `clanker-mail update` anytime to check immediately.
+
+- **Deploy button copy (GitHub):** open your repo on GitHub → **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/tordrt/clanker-mail main && git push`). Cloudflare Workers Builds redeploys automatically, and every machine's `clanker-mail` CLI + skill auto-update on next run.
 - **Clone:** `git pull && npm run deploy`
 
 ### Local dev & tests

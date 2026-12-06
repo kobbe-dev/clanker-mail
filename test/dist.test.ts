@@ -10,8 +10,10 @@ async function shortHash(s: string) {
 describe("bundled CLI, skill and installer", () => {
   const { env } = makeEnv();
 
-  it("bundles the real files", () => {
+  it("bundles the real files and inlines cli/ui.html", () => {
     expect(CLI.startsWith("#!/usr/bin/env node")).toBe(true);
+    expect(CLI).not.toContain('"__CLANKER_MAIL_UI_HTML__"');
+    expect(CLI).toContain("<!doctype html>");
     expect(SKILL).toMatch(/^---\nname: email\n/);
   });
 
@@ -90,6 +92,7 @@ describe("setting keywords", () => {
     const s = await apiJson(env, "GET", "/api/status");
     expect(s.access_emails).toEqual([]);
     expect(s.daily_send_limit).toBeNull();
+    expect(s.worker_version).toMatch(/^\d+\.\d+\.\d+/);
     expect(s.allowed_recipients).toEqual([]);
     expect(s.sending_disabled).toBeUndefined();
     expect((await apiJson(makeEnv({ ALLOWED_RECIPIENTS: "-" }).env, "GET", "/api/status")).sending_disabled).toBeUndefined();

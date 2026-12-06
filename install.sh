@@ -7,7 +7,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/tordrt/clanker-mail/main/install.sh | sh
 #
 # Env: CLANKER_MAIL_URL + CLANKER_MAIL_TOKEN (skip logging in),
-#      CLANKER_MAIL_BIN_DIR (default ~/.local/bin), CLANKER_MAIL_SKILL_DIR (default ~/.claude/skills/email).
+#      CLANKER_MAIL_BIN_DIR (default ~/.local/bin),
+#      CLANKER_MAIL_SKILL_DIR (default: both ~/.claude/skills/email and ~/.agents/skills/email).
 #      GitHub source only: CLANKER_MAIL_REPO (default tordrt/clanker-mail), CLANKER_MAIL_REF (default main).
 # If this machine isn't logged in yet, runs `clanker-mail login`: you approve the machine by emailing a code
 # from one of your trusted addresses, and it writes ~/.config/clanker-mail/config.json (mode 600) with a
@@ -20,7 +21,6 @@ case "$worker" in __*) worker="" ;; esac # served from GitHub: download from Git
 repo="${CLANKER_MAIL_REPO:-tordrt/clanker-mail}"
 ref="${CLANKER_MAIL_REF:-main}"
 bin_dir="${CLANKER_MAIL_BIN_DIR:-$HOME/.local/bin}"
-skill_dir="${CLANKER_MAIL_SKILL_DIR:-$HOME/.claude/skills/email}"
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/clanker-mail/config.json"
 
 command -v node >/dev/null 2>&1 || { echo "clanker-mail needs Node 18+ (node not found)" >&2; exit 1; }
@@ -41,15 +41,33 @@ trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "$cli_url" -o "$tmp/clanker-mail"
 curl -fsSL "$skill_url" -o "$tmp/SKILL.md"
 head -1 "$tmp/clanker-mail" | grep -q '^#!/usr/bin/env node' || { echo "unexpected content at $cli_url" >&2; exit 1; }
+if [ -z "$worker" ]; then
+  curl -fsSL "https://raw.githubusercontent.com/$repo/$ref/cli/ui.html" -o "$tmp/ui.html"
+  node -e '
+    const fs = require("fs");
+    const cli = fs.readFileSync(process.argv[1], "utf8");
+    const html = fs.readFileSync(process.argv[2], "utf8");
+    fs.writeFileSync(process.argv[1], cli.replace("\"__CLANKER_MAIL_UI_HTML__\"", () => JSON.stringify(html)));
+  ' "$tmp/clanker-mail" "$tmp/ui.html"
+fi
 
 # Replace symlinks (from a clone-based install) instead of writing through them into the clone.
 mkdir -p "$bin_dir"
 rm -f "$bin_dir/clanker-mail"
 install -m 755 "$tmp/clanker-mail" "$bin_dir/clanker-mail"
-[ -L "$skill_dir" ] && rm -f "$skill_dir"
-mkdir -p "$skill_dir"
-install -m 644 "$tmp/SKILL.md" "$skill_dir/SKILL.md"
-echo "Installed $bin_dir/clanker-mail and $skill_dir/SKILL.md (from $source)"
+install_skill() {
+  [ -L "$1" ] && rm -f "$1"
+  mkdir -p "$1"
+  install -m 644 "$tmp/SKILL.md" "$1/SKILL.md"
+}
+if [ -n "${CLANKER_MAIL_SKILL_DIR:-}" ]; then
+  install_skill "$CLANKER_MAIL_SKILL_DIR"
+  echo "Installed $bin_dir/clanker-mail and $CLANKER_MAIL_SKILL_DIR/SKILL.md (from $source)"
+else
+  install_skill "$HOME/.claude/skills/email"
+  install_skill "$HOME/.agents/skills/email"
+  echo "Installed $bin_dir/clanker-mail and skill in ~/.claude/skills/email + ~/.agents/skills/email (from $source)"
+fi
 
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Note: $bin_dir is not on your PATH. Add it to your shell profile." ;; esac
 

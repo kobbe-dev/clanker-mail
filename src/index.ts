@@ -1,4 +1,5 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
+import pkg from "../package.json";
 import { CLI, DASHBOARD, SKILL, bundleVersions, installScript, setupPage } from "./dist";
 import { Db, MAX_WAIT_MS, type Mailbox } from "./mailbox";
 
@@ -969,6 +970,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     const draftRow = draftRows[0] as { n: number } | undefined;
     return json({
       address: setting(env.AGENT_EMAIL),
+      worker_version: pkg.version,
       api_version: API_VERSION,
       features: FEATURES,
       cli_version: (await bundleVersions()).cli,

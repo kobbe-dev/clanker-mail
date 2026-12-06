@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
 
-  // Required secrets prompted by the Deploy button, ./deploy.sh, or `npx wrangler secret put`:
+  // Required secrets prompted by the Deploy button or `npx wrangler secret put`:
   //   AGENT_EMAIL    the address the agent sends from and receives at (e.g. claude@agent.yourdomain.com)
   //   ACCESS_EMAILS  your own email(s) or "@domain.com" to approve logins and mark inbound mail trusted
   //
@@ -28,7 +28,7 @@
 
   // The Worker serves the CLI, the skill and the installer (GET /cli, /skill, /install), so every
   // machine's CLI updates itself to match the deployed Worker.
-  "rules": [{ "type": "Text", "globs": ["**/cli/clanker-mail", "**/*.md", "**/*.sh"], "fallthrough": true }],
+  "rules": [{ "type": "Text", "globs": ["**/cli/clanker-mail", "**/*.html", "**/*.md", "**/*.sh"], "fallthrough": true }],
 
   "send_email": [{ "name": "EMAIL" }],
 

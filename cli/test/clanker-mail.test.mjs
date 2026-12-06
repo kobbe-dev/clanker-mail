@@ -74,7 +74,7 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
     const byId = (id) => messages.find((m) => m.id === id);
     if (url.pathname === "/api/status") {
       return send(200, {
-        address: SELF, unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
+        address: SELF, worker_version: "1.0.0", unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
         access_emails: [], allowed_recipients: [], ...(features ? { api_version: 2, features } : {}),
       });
     }
@@ -193,7 +193,7 @@ function run(w, args, { input, cli = CLI, env = {}, cwd, home } = {}) {
     const p = spawn(process.execPath, [cli, ...args], {
       cwd,
       env: {
-        ...process.env, CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CLANKER_MAIL_SKILL_DIR: "/nonexistent",
+        ...process.env, CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "t", XDG_CONFIG_HOME: "/nonexistent", CLANKER_MAIL_SKILL_DIR: "/nonexistent", CLANKER_MAIL_UPDATE_URL: "off",
         ...(home ? { HOME: home, TMPDIR: home } : {}), ...env,
       },
     });
@@ -1698,4 +1698,66 @@ test("drafts: create, list, show, edit, send, and delete via CLI (and reject on 
     assert.equal(old.code, 1);
     assert.match(old.err, /too old for drafts; redeploy/);
   });
+});
+
+test("update: detects newer upstream release and prints update instructions", async () => {
+  let tag = "v1.2.0";
+  let status = 200;
+  const releaseSrv = http.createServer((req, res) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    if (status === 200) {
+      res.end(JSON.stringify({ tag_name: tag, html_url: `https://github.com/tordrt/clanker-mail/releases/tag/${tag}` }));
+    } else {
+      res.end(JSON.stringify({ message: "error" }));
+    }
+  });
+  await new Promise((r) => releaseSrv.listen(0, "127.0.0.1", r));
+  const releaseUrl = `http://127.0.0.1:${releaseSrv.address().port}/releases/latest`;
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-upd-"));
+  try {
+    await withWorker({}, async (w) => {
+      const env = { CLANKER_MAIL_UPDATE_URL: releaseUrl, XDG_CONFIG_HOME: tmpCfg, CLANKER_MAIL_NO_UPDATE: "0" };
+      const upd = await run(w, ["update"], { env });
+      assert.equal(upd.code, 0, upd.err);
+      assert.match(upd.out, /Update available: v1\.2\.0 \(your Worker is v1\.0\.0\)/);
+      assert.match(upd.out, /Update from upstream/);
+
+      const updJson = await run(w, ["update", "--json"], { env });
+      assert.equal(updJson.code, 0, updJson.err);
+      assert.deepEqual(JSON.parse(updJson.out), {
+        current: "1.0.0",
+        latest: "1.2.0",
+        update_available: true,
+        release_url: "https://github.com/tordrt/clanker-mail/releases/tag/v1.2.0",
+      });
+
+      const st = await run(w, ["status"], { env });
+      assert.equal(st.code, 0, st.err);
+      assert.match(st.out, /update available: v1\.2\.0/);
+
+      // Non-404 HTTP error fails `clanker-mail update` and does not overwrite the cached release
+      status = 403;
+      const errUpd = await run(w, ["update"], { env });
+      assert.notEqual(errUpd.code, 0);
+      assert.match(errUpd.err, /HTTP 403/);
+      const stStillCached = await run(w, ["status"], { env });
+      assert.equal(stStillCached.code, 0, stStillCached.err);
+      assert.match(stStillCached.out, /update available: v1\.2\.0/);
+
+      // 404 means no upstream releases published yet
+      status = 404;
+      const noneUpd = await run(w, ["update"], { env });
+      assert.equal(noneUpd.code, 0, noneUpd.err);
+      assert.match(noneUpd.out, /no upstream GitHub releases published yet/);
+
+      status = 200;
+      tag = "v1.0.0";
+      const ok = await run(w, ["update"], { env });
+      assert.equal(ok.code, 0, ok.err);
+      assert.match(ok.out, /Worker is up to date \(v1\.0\.0\)/);
+    });
+  } finally {
+    releaseSrv.close();
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
 });

@@ -1,10 +1,13 @@
 // The Worker serves the CLI, the skill and the installer that were bundled with it at deploy time,
 // so a machine's CLI can update itself to exactly match the deployed Worker.
-import CLI from "../cli/clanker-mail";
+import CLI_SRC from "../cli/clanker-mail";
+import UI_HTML from "../cli/ui.html";
 import SKILL from "../skill/email/SKILL.md";
 import INSTALL from "../install.sh";
 
-export { CLI, SKILL };
+// Inline cli/ui.html so the installed ~/.local/bin/clanker-mail stays a single self-contained file.
+export const CLI = CLI_SRC.replace('"__CLANKER_MAIL_UI_HTML__"', () => JSON.stringify(UI_HTML));
+export { SKILL };
 
 /** First 12 hex chars of the SHA-256 of the text's UTF-8 bytes. The CLI hashes its own file the same way. */
 async function shortHash(text: string): Promise<string> {
