@@ -1,0 +1,272 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import worker from "../src/index";
+import { api, apiJson, deliver, eml, latest, makeEnv, runScheduled, TOKEN } from "./helpers";
+import type { Env } from "../src/index";
+
+const CF_PASS = (d: string) => `mx.cloudflare.net; dkim=pass header.d=${d}; spf=pass smtp.mailfrom=${d}; dmarc=pass header.from=${d}`;
+
+async function post(e: Env, path: string, body?: unknown, ip = "203.0.113.1") {
+  const res = await worker.fetch(
+    new Request(`https://worker.example${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }),
+    e,
+  );
+  const data: any = await res.json();
+  data.__status = res.status;
+  return data;
+}
+
+async function approve(
+  e: Env,
+  subject: string,
+  from = "boss@example.org",
+  extra: { inReplyTo?: string; dmarc?: boolean; headers?: string[]; fromHeader?: string } = {},
+) {
+  const domain = from.split("@")[1];
+  await deliver(
+    e,
+    eml({
+      from: extra.fromHeader ?? from,
+      subject,
+      inReplyTo: extra.inReplyTo,
+      headers: extra.headers,
+      authHeaders: [extra.dmarc === false ? `mx.cloudflare.net; dmarc=fail header.from=${domain}` : CF_PASS(domain)],
+    }),
+    { from, to: "claude@agent.example.com" },
+  );
+}
+
+async function clear(e: Env) {
+  await e.DB.batch([e.DB.prepare("DELETE FROM messages"), e.DB.prepare("DELETE FROM devices"), e.DB.prepare("DELETE FROM pairings")]);
+}
+
+describe("email login (pairing)", () => {
+  const { env } = makeEnv();
+  beforeEach(() => clear(env));
+
+  it("start → trusted mail with the code → poll returns a device token once, which then works", async () => {
+    const s = await post(env, "/pair/start", { name: "laptop" });
+    expect(s.__status).toBe(200);
+    expect(s.code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    expect(s.address).toBe("claude@agent.example.com");
+    expect(s.device_name).toBe("laptop");
+
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
+
+    await approve(env, s.code.toLowerCase().replace("-", ""));
+    expect(await latest(env)).toBeNull(); // the approval mail is consumed, not stored
+
+    const p = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
+    expect(p.status).toBe("approved");
+    expect(p.token).toMatch(/^cfm_/);
+    expect(p.device_name).toBe("laptop");
+    expect(p.approved_by).toBe("boss@example.org");
+
+    const again = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
+    expect(again.__status).toBe(410);
+
+    const st = await api(env, "GET", "/api/status", undefined, p.token);
+    expect(st.status).toBe(200);
+    expect((await st.json() as any).auth).toEqual({ kind: "device", device_id: p.device_id, device_name: "laptop" });
+
+    const row = await env.DB.prepare("SELECT * FROM devices").first<any>();
+    expect(row.token_hash).not.toContain(p.token.slice(4));
+    expect(row.last_used_at).not.toBeNull();
+  });
+
+  it("accepts 'cfmail CODE' as the subject", async () => {
+    const s = await post(env, "/pair/start", {});
+    await approve(env, `cfmail ${s.code}`);
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("approved");
+  });
+
+  it("ignores untrusted senders, failed DMARC, replies, codes inside other text, and the agent's own domain", async () => {
+    const s = await post(env, "/pair/start", { name: "x" });
+    await approve(env, s.code, "stranger@evil.example");
+    await approve(env, s.code, "boss@example.org", { dmarc: false });
+    await approve(env, `Re: ${s.code}`);
+    await approve(env, s.code, "boss@example.org", { inReplyTo: "earlier@example.org" });
+    await approve(env, `please approve ${s.code} thanks`);
+    const own = makeEnv({ TRUSTED_SENDERS: "boss@example.org,agent.example.com" }).env;
+    await approve(own, s.code, "claude@agent.example.com");
+    await approve(own, s.code, "research@agent.example.com"); // reachable with send --as
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
+    // Mail that didn't approve anything is stored like any other.
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM messages").first<any>();
+    expect(n.n).toBe(7);
+  });
+
+  it("ignores mailing-list mail and mail with more than one From", async () => {
+    const s = await post(env, "/pair/start", {});
+    // A list on a trusted domain rewrites From to itself, so the agent could post its own code there.
+    await approve(env, s.code, "team@example.org", { headers: ["List-Id: <team.example.org>"] });
+    await approve(env, s.code, "team@example.org", { headers: ["X-Original-From: claude@agent.example.com"] });
+    await approve(env, s.code, "boss@example.org", { fromHeader: "boss@example.org, someone@evil.example" });
+    await approve(env, s.code, "boss@example.org", { headers: ["From: someone@evil.example"] });
+    await approve(env, s.code, "team@example.org", { headers: ["Precedence: list"] });
+    await approve(env, s.code, "team@example.org", { headers: ["Mailing-List: contact team-help@example.org"] });
+    await approve(env, s.code, "team@example.org", { headers: ["Sender: team-bounces@example.org"] });
+    await approve(env, s.code, "team@example.org", { headers: ["Sender: list-bounces"] });
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
+    // A Sender matching the From is fine.
+    await approve(env, s.code, "boss@example.org", { headers: ["Sender: Boss <BOSS@example.org>"] });
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("approved");
+  });
+
+  it("keeps the approval when creating the device fails, so the next poll can retry", async () => {
+    const s = await post(env, "/pair/start", {});
+    await approve(env, s.code);
+    await env.DB.prepare("ALTER TABLE devices RENAME TO devices_off").run();
+    try {
+      expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).__status).toBe(500);
+    } finally {
+      await env.DB.prepare("ALTER TABLE devices_off RENAME TO devices").run();
+    }
+    const p = await post(env, "/pair/poll", { poll_secret: s.poll_secret });
+    expect(p.status).toBe("approved");
+    expect(p.token).toMatch(/^cfm_/);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM devices").first<any>()).n).toBe(1);
+    expect((await api(env, "GET", "/api/status", undefined, p.token)).status).toBe(200);
+  });
+
+  it("needs FROM_ADDRESS, and refuses non-object bodies with 400", async () => {
+    const r = await post(makeEnv({ FROM_ADDRESS: "none" }).env, "/pair/start", {});
+    expect(r.__status).toBe(409);
+    expect(r.code).toBe("NOT_CONFIGURED");
+    expect((await post(env, "/pair/start", null)).__status).toBe(400);
+    expect((await post(env, "/pair/poll", null)).__status).toBe(400);
+    expect((await post(env, "/pair/poll", [1])).__status).toBe(400);
+  });
+
+  it("expired pairings can't be approved or polled, and the cron removes them", async () => {
+    const s = await post(env, "/pair/start", {});
+    await env.DB.prepare("UPDATE pairings SET expires_at = ?").bind(new Date(Date.now() - 1000).toISOString()).run();
+    await approve(env, s.code);
+    expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).__status).toBe(410);
+    await runScheduled(env);
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM pairings").first<any>()).n).toBe(0);
+  });
+
+  it("caps pending logins per IP", async () => {
+    for (let i = 0; i < 3; i++) expect((await post(env, "/pair/start", {}, "198.51.100.7")).__status).toBe(200);
+    const r = await post(env, "/pair/start", {}, "198.51.100.7");
+    expect(r.__status).toBe(429);
+    expect(r.code).toBe("PAIRING_BUSY");
+    expect((await post(env, "/pair/start", {}, "198.51.100.8")).__status).toBe(200);
+  });
+
+  it("counts an IPv6 /64 as one client", async () => {
+    for (const ip of ["2001:db8:1:2::1", "2001:db8:1:2:aaaa::7", "2001:0db8:0001:0002:ffff:ffff:ffff:ffff"]) {
+      expect((await post(env, "/pair/start", {}, ip)).__status).toBe(200);
+    }
+    expect((await post(env, "/pair/start", {}, "2001:db8:1:2::99")).__status).toBe(429);
+    expect((await post(env, "/pair/start", {}, "2001:db8:1:3::1")).__status).toBe(200);
+  });
+
+  it("keys IPv4-mapped IPv6 clients by their IPv4 address", async () => {
+    for (let i = 0; i < 3; i++) expect((await post(env, "/pair/start", {}, "::ffff:198.51.100.7")).__status).toBe(200);
+    expect((await post(env, "/pair/start", {}, "198.51.100.7")).__status).toBe(429);
+    expect((await post(env, "/pair/start", {}, "::ffff:198.51.100.9")).__status).toBe(200);
+    // Other IPv6 forms with a dotted tail are still grouped by /64.
+    for (const ip of ["2001:db8:9:9::198.51.100.1", "2001:db8:9:9::198.51.100.2", "2001:db8:9:9::198.51.100.3"]) {
+      expect((await post(env, "/pair/start", {}, ip)).__status).toBe(200);
+    }
+    expect((await post(env, "/pair/start", {}, "2001:db8:9:9::198.51.100.4")).__status).toBe(429);
+  });
+
+  it("is off without trusted senders", async () => {
+    const off = makeEnv({ TRUSTED_SENDERS: "none" }).env;
+    const r = await post(off, "/pair/start", {});
+    expect(r.__status).toBe(409);
+    expect(r.code).toBe("PAIRING_UNAVAILABLE");
+  });
+
+  it("rejects a poll without a secret, and an unknown secret is expired", async () => {
+    expect((await post(env, "/pair/poll", {})).__status).toBe(400);
+    expect((await post(env, "/pair/poll", { poll_secret: "cfp_nope" })).__status).toBe(410);
+  });
+
+  it("cleans control characters out of device names", async () => {
+    const s = await post(env, "/pair/start", { name: "evil\x1b[31m\nname" + "x".repeat(100) });
+    expect(s.device_name).toBe(("evil [31m name" + "x".repeat(100)).slice(0, 64));
+  });
+});
+
+describe("devices", () => {
+  const { env } = makeEnv();
+  beforeEach(() => clear(env));
+
+  const mint = async (name: string) => (await apiJson(env, "POST", "/api/devices", { name })) as any;
+
+  it("the admin token mints devices; a device can't", async () => {
+    const d = await mint("ci");
+    expect(d.__status).toBe(201);
+    expect(d.token).toMatch(/^cfm_/);
+    const r = await api(env, "POST", "/api/devices", { name: "more" }, d.token);
+    expect(r.status).toBe(403);
+    expect((await r.json() as any).code).toBe("ADMIN_ONLY");
+  });
+
+  it("lists devices, marking the caller's", async () => {
+    const a = await mint("a");
+    await mint("b");
+    const r: any = await (await api(env, "GET", "/api/devices", undefined, a.token)).json();
+    expect(r.devices.map((d: any) => [d.name, d.current, d.approved_by])).toEqual([["a", true, "admin-token"], ["b", false, "admin-token"]]);
+    expect(JSON.stringify(r)).not.toContain("token_hash");
+  });
+
+  it("revoking a device stops its token without touching others", async () => {
+    const a = await mint("a");
+    const b = await mint("b");
+    const r = await api(env, "DELETE", `/api/devices/${a.device_id}`, undefined, b.token);
+    expect(r.status).toBe(200);
+    expect((await api(env, "GET", "/api/status", undefined, a.token)).status).toBe(401);
+    expect((await api(env, "GET", "/api/status", undefined, b.token)).status).toBe(200);
+    expect((await api(env, "DELETE", `/api/devices/${a.device_id}`)).status).toBe(404);
+  });
+
+  it("DELETE /api/devices/self logs a device out; the admin token is not a device", async () => {
+    const a = await mint("a");
+    const r: any = await (await api(env, "DELETE", "/api/devices/self", undefined, a.token)).json();
+    expect(r).toEqual({ revoked: a.device_id, self: true });
+    expect((await api(env, "GET", "/api/status", undefined, a.token)).status).toBe(401);
+    expect((await api(env, "DELETE", "/api/devices/self")).status).toBe(400);
+  });
+
+  it("device tokens work with no admin token configured", async () => {
+    const d = await mint("a");
+    const noAdmin = makeEnv({ API_TOKEN: undefined }).env;
+    expect((await api(noAdmin, "GET", "/api/status", undefined, d.token)).status).toBe(200);
+    expect((await api(noAdmin, "GET", "/api/status", undefined, TOKEN)).status).toBe(401);
+    expect((await api(noAdmin, "GET", "/api/status", undefined, null)).status).toBe(401);
+  });
+
+  it("a weak admin token is refused with NOT_CONFIGURED, only to whoever presents it", async () => {
+    const weak = makeEnv({ API_TOKEN: "changeme" }).env;
+    const r = await api(weak, "GET", "/api/status", undefined, "changeme");
+    expect(r.status).toBe(503);
+    expect((await api(weak, "GET", "/api/status", undefined, "other")).status).toBe(401);
+  });
+
+  it("status reports admin auth", async () => {
+    expect((await apiJson(env, "GET", "/api/status")).auth).toEqual({ kind: "admin" });
+  });
+});
+
+describe("setup page", () => {
+  it("is ready with trusted senders and no admin token", async () => {
+    const e = makeEnv({ API_TOKEN: undefined, FROM_ADDRESS: "claude@agent.mydomain.dev" }).env;
+    const html = await (await api(e, "GET", "/", undefined, null)).text();
+    expect(html).toContain("Configured.");
+  });
+
+  it("asks for trusted senders or an admin token when neither is set", async () => {
+    const e = makeEnv({ API_TOKEN: undefined, TRUSTED_SENDERS: "none" }).env;
+    const html = await (await api(e, "GET", "/", undefined, null)).text();
+    expect(html).toContain("A way to log in");
+    expect(html).toContain("A few settings are still missing.");
+  });
+});

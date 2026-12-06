@@ -73,6 +73,7 @@ interface EmlOpts {
   messageId?: string;
   inReplyTo?: string;
   authHeaders?: string[];
+  headers?: string[];
   text?: string;
   html?: string;
   attachments?: { filename: string; type: string; content: string }[];
@@ -91,6 +92,7 @@ export function eml(o: EmlOpts = {}): string {
     ...(o.inReplyTo ? [`In-Reply-To: <${o.inReplyTo}>`, `References: <${o.inReplyTo}>`] : []),
     "Date: Thu, 03 Dec 2026 10:00:00 +0000",
     "MIME-Version: 1.0",
+    ...(o.headers ?? []),
   ];
   const text = o.text ?? "Hi there";
   const parts: string[] = [];

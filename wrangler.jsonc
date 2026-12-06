@@ -9,13 +9,15 @@
   // Personal settings are secrets, not vars, so they stay out of the repo and survive every deploy
   // (deploys never delete secrets). Set them with the Deploy button's prompts, ./deploy.sh
   // (from config.env), the dashboard, or `npx wrangler secret put NAME`:
-  //   API_TOKEN          bearer token for the API and the cfmail CLI (16+ characters)
   //   FROM_ADDRESS       the address the agent sends from
   //   TRUSTED_SENDERS    comma-separated addresses or "@domain.com"; empty or "none" = trust nobody
   //   ALLOWED_RECIPIENTS same format; empty or "anyone" = may send to anyone, "none" = sending disabled
   //   FORWARD_TO         optional: forward every inbound mail to this verified address
+  // Optional, not prompted for:
+  //   API_TOKEN          admin token (16+ characters) for `cfmail login --token`, when email login
+  //                      (`cfmail login`, approved from a TRUSTED_SENDERS address) isn't an option
   "secrets": {
-    "required": ["API_TOKEN", "FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"]
+    "required": ["FROM_ADDRESS", "TRUSTED_SENDERS", "ALLOWED_RECIPIENTS", "FORWARD_TO"]
   },
 
   // Non-personal defaults. Change them here (in your copy of the repo) or in the dashboard.

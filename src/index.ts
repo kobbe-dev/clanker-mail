@@ -1,11 +1,12 @@
-import PostalMime, { type Address, type Email } from "postal-mime";
+import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
 import { CLI, SKILL, bundleVersions, installScript, setupPage } from "./dist";
 
 export interface Env {
   DB: D1Database;
   BUCKET: R2Bucket;
   EMAIL: SendEmail;
-  API_TOKEN: string;
+  /** Optional admin token: accepted as a bearer token, and the only one that can mint devices directly. */
+  API_TOKEN?: string;
   FROM_ADDRESS: string;
   FROM_NAME: string;
   TRUSTED_SENDERS: string;
@@ -18,8 +19,8 @@ export interface Env {
 const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
   date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
-const API_VERSION = 3;
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses"];
+const API_VERSION = 4;
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices"];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -287,6 +288,8 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const fromAddr = from.address.toLowerCase();
   const auth = authResults(parsed);
   const trusted = auth.dmarc === "pass" && matchesList(fromAddr, parseList(env.TRUSTED_SENDERS));
+  // A pairing approval is consumed here: not stored, not forwarded.
+  if (trusted && (await approvePairing(env, fromAddr, parsed))) return;
 
   const inReplyTo = normMsgId(parsed.inReplyTo);
   const refs = parseRefs(parsed.references);
@@ -849,7 +852,7 @@ async function purgeTrash(env: Env, now = Date.now()): Promise<number> {
   return purged;
 }
 
-async function handleApi(req: Request, env: Env): Promise<Response> {
+async function handleApi(req: Request, env: Env, who: Caller): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const parts = path.split("/").filter(Boolean); // ["api", ...]
@@ -882,8 +885,11 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
       trusted_senders: parseList(env.TRUSTED_SENDERS),
       allowed_recipients: allowedRecipients(env) ?? [],
       ...(allowedRecipients(env)?.length === 0 ? { sending_disabled: true } : {}),
+      auth: who.kind === "admin" ? { kind: "admin" } : { kind: "device", device_id: who.id, device_name: who.name },
     });
   }
+
+  if (parts[1] === "devices") return handleDevices(req, env, who, parts[2]);
 
   if (path === "/api/messages" && method === "GET") {
     const where: string[] = [];
@@ -1047,12 +1053,292 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
   throw new HttpError(404, `no route ${method} ${path}`);
 }
 
+// ---------------------------------------------------------------- auth: devices + email pairing
+//
+// Bearer tokens are either the optional admin token (API_TOKEN) or a per-device token. Devices are
+// created by `cfmail login`: the CLI starts a pairing, the user emails its code from a trusted address
+// (DMARC pass + TRUSTED_SENDERS, the same check that marks mail trusted), and the CLI's next poll
+// receives a fresh device token. Only token hashes are stored.
+
+type Caller = { kind: "admin" } | { kind: "device"; id: string; name: string };
+
+const DEVICE_PREFIX = "cfm_";
+const PAIR_TTL_MS = 10 * 60_000;
+const PAIR_POLL_MS = 3000;
+const MAX_PENDING_PAIRINGS = 20;
+const MAX_PENDING_PER_IP = 3;
+const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32: no 0/O, 1/I
+// The whole subject must be the code (optionally after "cfmail"), so a reply ("Re: CODE") or a forward
+// of someone else's mail can't approve a pairing by accident.
+const CODE_SUBJECT = /^\s*(?:cfmail\s*:?\s*)?([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\s*$/i;
+
+async function sha256Hex(s: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomSecret(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return prefix + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function pairingCode(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => CODE_ALPHABET[b % 32]).join("");
+}
+
+const showCode = (c: string) => `${c.slice(0, 4)}-${c.slice(4)}`;
+
+function deviceName(v: unknown): string {
+  return String(v ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 64) || "device";
+}
+
+function pairingAvailable(env: Env): boolean {
+  return parseList(env.TRUSTED_SENDERS).length > 0 && setting(env.FROM_ADDRESS).includes("@");
+}
+
+async function authenticate(req: Request, env: Env): Promise<Caller | Response> {
+  const header = req.headers.get("authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const admin = env.API_TOKEN ?? "";
+  if (token && admin && timingSafeEqual(token, admin)) {
+    if (tokenUsable(env)) return { kind: "admin" };
+    // Only someone holding the (weak) token learns this.
+    return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
+  }
+  if (token.startsWith(DEVICE_PREFIX)) {
+    try {
+      const d = await env.DB.prepare(`SELECT id, name, last_used_at FROM devices WHERE token_hash = ?`)
+        .bind(await sha256Hex(token))
+        .first<{ id: string; name: string; last_used_at: string | null }>();
+      if (d) {
+        const now = Date.now();
+        if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
+          await env.DB.prepare(`UPDATE devices SET last_used_at = ? WHERE id = ?`).bind(new Date(now).toISOString(), d.id).run();
+        }
+        return { kind: "device", id: d.id, name: d.name };
+      }
+    } catch (e) {
+      console.error("device lookup failed (migrations applied?)", e);
+    }
+  }
+  return json({ error: "unauthorized" }, 401);
+}
+
+async function createDevice(env: Env, name: string, approvedBy: string) {
+  const id = newId();
+  const token = randomSecret(DEVICE_PREFIX);
+  await env.DB.prepare(`INSERT INTO devices (id, name, token_hash, created_at, approved_by) VALUES (?, ?, ?, ?, ?)`)
+    .bind(id, name, await sha256Hex(token), new Date().toISOString(), approvedBy)
+    .run();
+  return { device_id: id, device_name: name, token };
+}
+
+/** A JSON object body ({} when empty); anything else is a 400. */
+async function jsonObject(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text();
+  const v: unknown = text.trim() ? JSON.parse(text) : {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) throw new HttpError(400, "body must be a JSON object");
+  return v as Record<string, unknown>;
+}
+
+/** Groups IPv6 clients by /64, since one host usually controls the whole block. */
+function clientKey(req: Request): string {
+  const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
+  if (!ip.includes(":")) return ip;
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i); // IPv4-mapped: key by the IPv4 address
+  if (mapped) return mapped[1];
+  const [head, tail = ""] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const full = ip.includes("::") ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t] : h;
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+/** POST /pair/start {name}: unauthenticated. Returns the code to email and a secret to poll with. */
+async function pairStart(req: Request, env: Env): Promise<Response> {
+  if (!setting(env.FROM_ADDRESS).includes("@")) {
+    throw new HttpError(409, "email login needs the Worker's FROM_ADDRESS secret to be set", "NOT_CONFIGURED");
+  }
+  if (!pairingAvailable(env)) {
+    throw new HttpError(
+      409,
+      "email login is off because TRUSTED_SENDERS is not set; set it to your own address, or use cfmail login --token with the Worker's API_TOKEN",
+      "PAIRING_UNAVAILABLE",
+    );
+  }
+  const body = await jsonObject(req);
+  const name = deviceName(body.name);
+  const ip = clientKey(req);
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const expires = new Date(now + PAIR_TTL_MS).toISOString();
+  await env.DB.prepare(`DELETE FROM pairings WHERE expires_at <= ?`).bind(nowIso).run();
+
+  const secret = randomSecret("cfp_");
+  const pollHash = await sha256Hex(secret);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = pairingCode();
+    let changes: number;
+    try {
+      // Caps and insert are one statement, so concurrent starts can't all slip under them.
+      const r = await env.DB.prepare(
+        `INSERT INTO pairings (id, code, poll_hash, device_name, ip, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+         WHERE (SELECT COUNT(*) FROM pairings WHERE expires_at > ?) < ?
+           AND (SELECT COUNT(*) FROM pairings WHERE expires_at > ? AND ip = ?) < ?`,
+      )
+        .bind(newId(), code, pollHash, name, ip, nowIso, expires, nowIso, MAX_PENDING_PAIRINGS, nowIso, ip, MAX_PENDING_PER_IP)
+        .run();
+      changes = r.meta.changes;
+    } catch (e: any) {
+      if (/UNIQUE/i.test(String(e?.message))) continue; // code collision: draw another
+      throw e;
+    }
+    if (!changes) throw new HttpError(429, "too many logins are waiting; try again in a few minutes", "PAIRING_BUSY");
+    return json({
+      code: showCode(code),
+      poll_secret: secret,
+      address: setting(env.FROM_ADDRESS),
+      device_name: name,
+      expires_at: expires,
+      interval_ms: PAIR_POLL_MS,
+    });
+  }
+  throw new HttpError(503, "could not allocate a login code; try again");
+}
+
+/** POST /pair/poll {poll_secret}: pending, or the device token exactly once after approval. */
+async function pairPoll(req: Request, env: Env): Promise<Response> {
+  const { poll_secret } = await jsonObject(req);
+  if (typeof poll_secret !== "string" || !poll_secret) throw new HttpError(400, "missing poll_secret");
+  const hash = await sha256Hex(poll_secret);
+  const nowIso = new Date().toISOString();
+  // Creating the device and deleting the pairing is one transaction (a D1 batch): a failure leaves the
+  // approval for the next poll, and a second (or racing) poll finds nothing left to claim.
+  const id = newId();
+  const token = randomSecret(DEVICE_PREFIX);
+  const [ins, del] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO devices (id, name, token_hash, created_at, approved_by)
+       SELECT ?, device_name, ?, ?, approved_by FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ?`,
+    ).bind(id, await sha256Hex(token), nowIso, hash, nowIso),
+    env.DB.prepare(
+      `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, approved_by`,
+    ).bind(hash, nowIso),
+  ]);
+  const claimed = del.results[0] as { device_name: string; approved_by: string } | undefined;
+  if (ins.meta.changes && claimed) {
+    return json({
+      status: "approved",
+      device_id: id,
+      device_name: claimed.device_name,
+      token,
+      approved_by: claimed.approved_by,
+      address: setting(env.FROM_ADDRESS),
+    });
+  }
+  const row = await env.DB.prepare(`SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`)
+    .bind(hash, nowIso)
+    .first<{ expires_at: string }>();
+  if (!row) {
+    return json({ status: "expired", error: "this login expired or was already used; run cfmail login again", code: "PAIRING_EXPIRED" }, 410);
+  }
+  return json({ status: "pending", expires_at: row.expires_at });
+}
+
+/**
+ * Called for trusted inbound mail. Approves the pending pairing whose code is the subject. Returns
+ * true if it did, and the mail is then consumed. Never for replies or list mail, and never for mail from the agent's
+ * own domain: the agent can send as any address on it (`--as`), so it must not approve its own login.
+ */
+async function approvePairing(env: Env, fromAddr: string, parsed: Email): Promise<boolean> {
+  const m = (parsed.subject ?? "").match(CODE_SUBJECT);
+  if (!m || parsed.inReplyTo) return false;
+  // Mailing lists rewrite From to the list's own (trusted) address, so the agent could post a code to
+  // a list on a trusted domain and have it come back approved. Also require one plain From, so DMARC
+  // and our allowlist check can't be looking at different addresses.
+  const keys = parsed.headers.map((h) => h.key);
+  if (keys.some((k) => k.startsWith("list-") || ["mailing-list", "x-original-from", "x-original-sender"].includes(k))) return false;
+  if (parsed.headers.some((h) => h.key === "precedence" && /list|bulk/i.test(h.value))) return false;
+  const fromHeaders = parsed.headers.filter((h) => h.key === "from");
+  const froms = fromHeaders.length === 1 ? flatten(addressParser(fromHeaders[0].value)) : [];
+  if (froms.length !== 1) return false;
+  // A Sender that isn't the From (a group or delegate sending on its behalf) doesn't count either.
+  for (const h of parsed.headers.filter((h) => h.key === "sender")) {
+    const a = flatten(addressParser(h.value));
+    if (a.length !== 1 || a[0].address.toLowerCase() !== froms[0].address.toLowerCase()) return false;
+  }
+  const ownDomain = setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  if (!ownDomain || fromAddr.trim().toLowerCase().split("@").pop() === ownDomain) return false;
+  const code = (m[1] + m[2]).toUpperCase();
+  const now = Date.now();
+  try {
+    const r = await env.DB.prepare(
+      `UPDATE pairings SET approved_at = ?, approved_by = ?, expires_at = ?
+       WHERE code = ? AND approved_at IS NULL AND expires_at > ?`,
+    )
+      .bind(new Date(now).toISOString(), fromAddr, new Date(now + PAIR_TTL_MS).toISOString(), code, new Date(now).toISOString())
+      .run();
+    return r.meta.changes > 0;
+  } catch (e) {
+    console.error("pairing approval failed (migrations applied?)", e);
+    return false;
+  }
+}
+
+async function purgePairings(env: Env): Promise<void> {
+  await env.DB.prepare(`DELETE FROM pairings WHERE expires_at <= ?`).bind(new Date().toISOString()).run();
+}
+
+/** /api/devices: list, add with the admin token, revoke (any device, or "self"). */
+async function handleDevices(req: Request, env: Env, who: Caller, sub: string | undefined): Promise<Response> {
+  const method = req.method;
+  const extra = new URL(req.url).pathname.split("/").filter(Boolean).length > 3;
+  if (!sub && method === "GET") {
+    const rows = await env.DB.prepare(
+      `SELECT id, name, created_at, last_used_at, approved_by FROM devices ORDER BY created_at ASC, id ASC`,
+    ).all<Row>();
+    return json({
+      devices: rows.results.map((r) => ({ ...r, current: who.kind === "device" && r.id === who.id })),
+    });
+  }
+  if (!sub && method === "POST") {
+    // A device can't mint more devices, or revoking a stolen token wouldn't be enough.
+    if (who.kind !== "admin") {
+      throw new HttpError(403, "only the admin token (API_TOKEN) can add a device without email login", "ADMIN_ONLY");
+    }
+    const body = await jsonObject(req);
+    return json(await createDevice(env, deviceName(body.name), "admin-token"), 201);
+  }
+  if (sub && !extra && method === "DELETE") {
+    let id = sub;
+    if (sub === "self") {
+      if (who.kind !== "device") throw new HttpError(400, "the admin token is not a device; remove it from the config instead");
+      id = who.id;
+    }
+    const r = await env.DB.prepare(`DELETE FROM devices WHERE id = ?`).bind(id).run();
+    if (!r.meta.changes) throw new HttpError(404, `no device ${id}`);
+    return json({ revoked: id, ...(who.kind === "device" && id === who.id ? { self: true } : {}) });
+  }
+  throw new HttpError(404, `no route ${method} ${new URL(req.url).pathname}`);
+}
+
 // ---------------------------------------------------------------- public routes
 
 /** Unauthenticated: setup page, installer, and the CLI and skill bundled with this Worker. */
 async function handlePublic(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
+  if (req.method === "POST" && (path === "/pair/start" || path === "/pair/poll")) {
+    try {
+      return path === "/pair/start" ? await pairStart(req, env) : await pairPoll(req, env);
+    } catch (e: any) {
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
+      if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
+      console.error(e);
+      return json({ error: String(e?.message ?? e) }, 500);
+    }
+  }
   if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "not found" }, 404);
   const v = await bundleVersions();
   const text = (body: string, type: string, extra: Record<string, string> = {}) =>
@@ -1071,9 +1357,9 @@ async function handlePublic(req: Request, env: Env): Promise<Response> {
       // Settings checks only: nothing about mail, and no database reads for unauthenticated visitors.
       const page = setupPage(url.origin, [
         {
-          label: "API token",
-          ok: tokenUsable(env),
-          fix: "Set the <code>API_TOKEN</code> secret (Worker → Settings → Variables and Secrets) to at least 16 random characters, for example from <code>openssl rand -hex 32</code>. Until then the API refuses every request.",
+          label: "A way to log in",
+          ok: pairingAvailable(env) || tokenUsable(env),
+          fix: "<code>cfmail login</code> pairs a machine when you email the agent's <code>FROM_ADDRESS</code> a code from one of your <code>TRUSTED_SENDERS</code>, so set both (<code>TRUSTED_SENDERS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>.",
         },
         {
           label: "From address",
@@ -1092,17 +1378,12 @@ export default {
     const url = new URL(req.url);
     if (!url.pathname.startsWith("/api/")) return handlePublic(req, env);
 
-    const auth = req.headers.get("authorization") ?? "";
-    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-    if (!tokenUsable(env)) {
-      // Refuses everyone, so saying why leaks nothing usable.
-      return json({ error: "the Worker's API_TOKEN is unset, shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
-    }
-    if (!timingSafeEqual(token, env.API_TOKEN)) return json({ error: "unauthorized" }, 401);
+    const who = await authenticate(req, env);
+    if (who instanceof Response) return who;
 
     let res: Response;
     try {
-      res = await handleApi(req, env);
+      res = await handleApi(req, env, who);
     } catch (e: any) {
       if (e instanceof HttpError) res = json({ error: e.message, code: e.code }, e.status);
       else if (e instanceof SyntaxError) res = json({ error: `bad JSON body: ${e.message}` }, 400);
@@ -1131,5 +1412,6 @@ export default {
         (e) => console.error("trash purge failed", e),
       ),
     );
+    ctx.waitUntil(purgePairings(env).catch((e) => console.error("pairing cleanup failed", e)));
   },
 } satisfies ExportedHandler<Env>;

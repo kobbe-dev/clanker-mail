@@ -17,7 +17,7 @@ export function bundleVersions(): Promise<{ cli: string; skill: string }> {
   return (versions ??= Promise.all([shortHash(CLI), shortHash(SKILL)]).then(([cli, skill]) => ({ cli, skill })));
 }
 
-/** install.sh with this Worker's URL filled in, so it downloads from here and only asks for the token. */
+/** install.sh with this Worker's URL filled in, so it downloads from here and logs in to this Worker. */
 export function installScript(origin: string): string {
   return INSTALL.replaceAll("__CFMAIL_WORKER_URL__", origin);
 }
@@ -70,7 +70,7 @@ a { color:inherit; }
 <p class="sub">${ready ? "Configured. Install the CLI on any machine:" : "A few settings are still missing."}</p>
 <h2>Install the CLI and Claude Code skill</h2>
 <pre><code>curl -fsSL ${esc(origin)}/install | sh</code></pre>
-<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. Asks for the API token. The CLI keeps itself in step with this Worker.</p>
+<p class="sub" style="margin-top:8px;font-size:14px">Needs Node 18+. It runs <code>cfmail login</code>: you approve the machine by emailing it a code from one of your trusted addresses. The CLI keeps itself in step with this Worker.</p>
 <h2>Settings</h2>
 <ul>${rows}</ul>
 <h2>In the Cloudflare dashboard</h2>

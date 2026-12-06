@@ -55,11 +55,11 @@ describe("bundled CLI, skill and installer", () => {
 
 describe("setup page", () => {
   it("shows what's missing without revealing values", async () => {
-    const { env } = makeEnv({ FROM_ADDRESS: "none", API_TOKEN: "" });
+    const { env } = makeEnv({ FROM_ADDRESS: "none", API_TOKEN: "", TRUSTED_SENDERS: "none" });
     await clearDb(env);
     const html = await (await api(env, "GET", "/", undefined, null)).text();
     expect(html).toContain("curl -fsSL https://worker.example/install | sh");
-    expect(html).toContain("Set the <code>API_TOKEN</code> secret");
+    expect(html).toContain("<b>A way to log in</b><p>");
     expect(html).toContain("Set the <code>FROM_ADDRESS</code> secret");
     expect(html).toContain("Email Routing");
     expect(html).toContain("Onboard Domain");
@@ -70,7 +70,7 @@ describe("setup page", () => {
     await clearDb(env);
     await deliver(env, eml({ from: "boss@example.org", subject: "hi" }));
     const html = await (await api(env, "GET", "/", undefined, null)).text();
-    expect(html).not.toContain("Set the <code>API_TOKEN</code> secret");
+    expect(html).not.toContain("<b>A way to log in</b><p>");
     expect(html).not.toContain("Set the <code>FROM_ADDRESS</code> secret");
     for (const secret of ["testtoken-0123456789", "claude@agent.mydomain.dev", "boss@example.org", "trusted.example"]) {
       expect(html).not.toContain(secret);
@@ -106,14 +106,14 @@ describe("setting keywords", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("refuses every request while API_TOKEN is short or a placeholder, and says why", async () => {
+  it("refuses an API_TOKEN that is short or a placeholder, and says why", async () => {
     for (const t of ["short", "change-me-change-me-123"]) {
-      const { env } = makeEnv({ API_TOKEN: t });
+      const { env } = makeEnv({ API_TOKEN: t, TRUSTED_SENDERS: "none" });
       const res = await api(env, "GET", "/api/status", undefined, t);
       expect(res.status).toBe(503);
       expect((await res.json<any>()).code).toBe("NOT_CONFIGURED");
       const html = await (await api(env, "GET", "/", undefined, null)).text();
-      expect(html).toContain("Set the <code>API_TOKEN</code> secret");
+      expect(html).toContain("<b>A way to log in</b><p>");
     }
   });
 

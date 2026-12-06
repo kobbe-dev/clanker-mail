@@ -12,8 +12,8 @@ describe("auth + status", () => {
 
   it("reports api_version and features", async () => {
     const s = await apiJson(env, "GET", "/api/status");
-    expect(s.api_version).toBe(3);
-    expect(s.features).toEqual(["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses"]);
+    expect(s.api_version).toBe(4);
+    expect(s.features).toEqual(["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices"]);
   });
 
   it("rejects a malformed JSON body with 400", async () => {

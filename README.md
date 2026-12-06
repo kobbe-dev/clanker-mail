@@ -25,9 +25,8 @@ This copies the repo into your GitHub account, creates the D1 database and R2 bu
 
 | Setting | |
 |---|---|
-| `API_TOKEN` | At least 16 random characters (`openssl rand -hex 32`); shorter or placeholder values are refused. Keep it: the CLI installer asks for it |
 | `FROM_ADDRESS` | The agent's address. A subdomain such as `claude@agent.yourdomain.com` keeps it away from your main domain's mail and reputation |
-| `TRUSTED_SENDERS` | Your own addresses, for example `you@gmail.com,@yourcompany.com`. `none` = all inbound mail is untrusted |
+| `TRUSTED_SENDERS` | Your own addresses, for example `you@gmail.com,@yourcompany.com`. Mail from them is trusted, and you log machines in by emailing a code from one of them. `none` = all inbound mail is untrusted, and logging in needs an `API_TOKEN` (see [Auth](#auth)) |
 | `ALLOWED_RECIPIENTS` | Who the agent may send to. `anyone` = no restriction (still capped by `DAILY_SEND_LIMIT`); `none` = sending disabled |
 | `FORWARD_TO` | Optional copy of every inbound mail to a verified address. `none` to skip |
 
@@ -40,7 +39,7 @@ Then open the Worker's URL (`https://agent-mail.<subdomain>.workers.dev`). It sh
 
 Upgrading a clone from before the Worker moved to the repo root: run `./deploy.sh` once (it moves `worker/config.env` for you). It turns the old vars into secrets; until then a plain `npm run deploy` would deploy without your settings.
 
-`deploy.sh` creates D1 and R2, applies migrations, deploys with the settings as secrets, keeps or generates the API token, and writes `~/.config/cfmail/config.json`. Because settings are secrets, a plain `npm run deploy` later keeps them.
+`deploy.sh` creates D1 and R2, applies migrations, deploys with the settings as secrets, keeps or generates the admin token (`API_TOKEN`, printed once when generated), and logs this machine in with a device token of its own. Because settings are secrets, a plain `npm run deploy` later keeps them.
 
 ### Then, in the Cloudflare dashboard (both options)
 
@@ -59,20 +58,45 @@ Notes:
 With the catch-all rule, any address on the domain receives mail, with no setup. It all lands in the one inbox, and lists show `[to research@…]` for mail that wasn't sent to `FROM_ADDRESS`.
 
 - `cfmail inbox --to research@agent.yourdomain.com` (also `search` and `wait`) keeps only mail delivered to that address. Without a `+tag` it includes the address's `+tags`; with one it matches exactly.
-- `cfmail send --as research@agent.yourdomain.com …` sends from another address on the domain. Addresses on other domains are refused (`SENDER_NOT_ALLOWED`). Because anyone with the API token can send as **any** address on that domain, give agents a domain of their own (such as `agent.yourdomain.com`), never one people use.
+- `cfmail send --as research@agent.yourdomain.com …` sends from another address on the domain. Addresses on other domains are refused (`SENDER_NOT_ALLOWED`). Because any logged-in machine (and the admin token) can send as **any** address on that domain, give agents a domain of their own (such as `agent.yourdomain.com`), never one people use.
 - `reply` answers from the address the mail was delivered to, `+tag` included, and `reply --all` leaves every address on the domain out of Cc.
 
 Useful for signups: register as `claude+site@…`, then `cfmail wait --to claude+site@…` sees only that site's mail, even when several agents wait at once.
 
 ## Install the CLI and skill
 
-Needs Node 18+. From your Worker (the URL is filled in, so it only asks for the token):
+Needs Node 18+, and Email Routing set up (the login code arrives by email). From your Worker:
 
 ```bash
 curl -fsSL https://agent-mail.<subdomain>.workers.dev/install | sh
 ```
 
-This puts `cfmail` in `~/.local/bin`, the skill in `~/.claude/skills/email`, and writes `~/.config/cfmail/config.json` (mode 600). Alternatively set `CFMAIL_URL` and `CFMAIL_TOKEN` in the environment. The same script also works from GitHub (`https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh`), where it asks for the URL too.
+This puts `cfmail` in `~/.local/bin` and the skill in `~/.claude/skills/email`, then runs `cfmail login`:
+
+```
+To approve this machine ("laptop"), send an email
+  from:     one of your trusted addresses (TRUSTED_SENDERS)
+  to:       claude@agent.yourdomain.com
+  subject:  K7QF-2M9X   (just the code, not a reply)
+The code expires in 10 minutes. Waiting for the email…
+Logged in: this machine is device "laptop" (h3kq9m2xab), approved by you@gmail.com.
+```
+
+The machine gets its own token in `~/.config/cfmail/config.json` (mode 600). No secret to copy around. The same script also works from GitHub (`https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh`), where it asks for the URL too. For CI or other headless machines, set `CFMAIL_URL` and `CFMAIL_TOKEN` (a device token from `cfmail login --token` on any machine, then copied from its config).
+
+## Auth
+
+| Credential | How you get it | Can |
+|---|---|---|
+| Device token (`cfm_…`), one per machine | `cfmail login`: email the code it shows from a `TRUSTED_SENDERS` address. The Worker checks that address and DMARC, the same check that marks mail trusted | Everything in the API, except adding devices without email |
+| Admin token (`API_TOKEN` secret), optional | Set it yourself (`npx wrangler secret put API_TOKEN`, 16+ random characters), or `deploy.sh` generates it | Everything, including `cfmail login --token` (a device token without email) |
+
+- `cfmail devices` lists machines (with who approved them and when they were last used). `cfmail devices revoke <id>` cuts one off, and the others keep working. `cfmail logout` revokes this machine.
+- The Worker stores only SHA-256 hashes of device tokens. A code is good for 10 minutes and one device. At most 3 logins can wait per IP, and 20 in total.
+- Approval needs the subject to be exactly the code. A reply (`Re: …`) or a mail with `In-Reply-To` doesn't count, so a phishing mail that gets you to hit reply can't approve a stranger's login. Still, only email a code that your own `cfmail login` just printed.
+- Upgrading from the shared token: run `cfmail login` on each machine. It swaps the token in the config for a device token, with no email needed. The old `API_TOKEN` keeps working until you remove the secret.
+- Approval mail from the agent's own domain never counts, even if `TRUSTED_SENDERS` lists it: the agent can send as any address there, so it could otherwise approve its own login. Mailing-list mail doesn't count either (a list rewrites From to its own address), nor does mail with more than one From.
+- Lost every machine? Run `cfmail login` again. It only needs your email.
 
 ## Update
 
@@ -91,11 +115,16 @@ Self-update only replaces installed copies: never when the file or its folder is
 
 ## API
 
-`/api/*` endpoints need `Authorization: Bearer <API_TOKEN>`, and their responses carry `x-cfmail-cli` and `x-cfmail-skill` (the bundled versions: first 12 hex chars of the file's SHA-256). Public, unauthenticated: `GET /` (setup checklist, shows only whether settings are present; it used to return plain `ok`, so point uptime checks at `/health`), `/install`, `/cli`, `/skill`, `/health`.
+`/api/*` endpoints need `Authorization: Bearer <token>` (a device token or `API_TOKEN`), and their responses carry `x-cfmail-cli` and `x-cfmail-skill` (the bundled versions: first 12 hex chars of the file's SHA-256). Public, unauthenticated: `GET /` (setup checklist, shows only whether settings are present; it used to return plain `ok`, so point uptime checks at `/health`), `/install`, `/cli`, `/skill`, `/health`, and the login endpoints:
+- `POST /pair/start {name}` returns `{code, poll_secret, address, expires_at, interval_ms}`. Errors: `PAIRING_UNAVAILABLE` (no trusted senders) and `PAIRING_BUSY`.
+- `POST /pair/poll {poll_secret}` returns `{status: "pending"}`, then `{status: "approved", token, device_id, device_name, approved_by}` once, then 410.
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/status` | Address, unread counts, quota, `api_version`, `features` |
+| GET | `/api/status` | Address, unread counts, quota, `api_version`, `features`, `auth` (`{kind: "device", device_id, device_name}` or `{kind: "admin"}`) |
+| GET | `/api/devices` | `{devices: [{id, name, created_at, last_used_at, approved_by, current}]}` |
+| POST | `/api/devices` | `{name}` → `{device_id, device_name, token}`. Admin token only (`ADMIN_ONLY`) |
+| DELETE | `/api/devices/:id` | Revoke (`self` = the calling device) |
 | GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&to=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `to=` is the delivered address (plus its `+tags` when it has none); rows delivered to another address than `FROM_ADDRESS` carry `delivered_to`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
 | GET | `/api/messages/:id[?peek=1]` | Full message (marks it read unless `peek=1`) |
 | PATCH | `/api/messages/:id` | `{is_read?, archived?, deleted?}` |
@@ -118,9 +147,10 @@ Trash never refunds send quota: trashed sent mail still counts, and the hourly p
 ## Local dev
 
 ```bash
-cp .dev.vars.example .dev.vars   # then fill in, e.g. API_TOKEN=devtoken-devtoken
+cp .dev.vars.example .dev.vars   # then fill in FROM_ADDRESS, TRUSTED_SENDERS, ...
 npx wrangler d1 migrations apply agent-mail --local
-npx wrangler dev
+# Local dev only loads the secrets listed in wrangler.jsonc, and the optional admin token isn't one, so pass it as a var:
+npx wrangler dev --var API_TOKEN:devtoken-devtoken
 # simulate inbound mail:
 curl -X POST 'localhost:8787/cdn-cgi/handler/email?from=you@example.org&to=claude@agent.example.com' --data-binary @test.eml
 CFMAIL_URL=http://localhost:8787 CFMAIL_TOKEN=devtoken-devtoken cli/cfmail inbox

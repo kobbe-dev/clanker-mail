@@ -709,3 +709,205 @@ test("send and reply --as pass from and print it", () =>
     await run(w, ["reply", "trst444444", "--as", "research@agent.example.com", "ok"]);
     assert.deepEqual(mutations(w).map((r) => r.body.from), ["claude+gh@agent.example.com", "research@agent.example.com"]);
   }));
+
+// ------------------------------------------------------------ login, logout, devices
+
+/** A fake worker for auth tests: `routes["METHOD /path"]` returns [status, body] (or a function of the request). */
+async function authWorker(routes) {
+  const reqs = [];
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const ch of req) body += ch;
+    const r = { method: req.method, path: new URL(req.url, "http://x").pathname, auth: req.headers.authorization, body: body ? JSON.parse(body) : undefined };
+    reqs.push(r);
+    let h = routes[`${r.method} ${r.path}`] ?? [404, { error: `no route ${r.method} ${r.path}` }];
+    if (typeof h === "function") h = h(r, reqs);
+    res.writeHead(h[0], { "content-type": "application/json" });
+    res.end(JSON.stringify(h[1]));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${server.address().port}`, reqs, close: () => server.close() };
+}
+
+async function withAuthWorker(routes, fn) {
+  const w = await authWorker(routes);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cfmail-login-"));
+  const cfg = path.join(dir, "cfmail", "config.json");
+  const go = (args, o = {}) => run(w, args, { ...o, env: { CFMAIL_URL: "", CFMAIL_TOKEN: "", XDG_CONFIG_HOME: dir, ...o.env } });
+  const readCfg = () => JSON.parse(fs.readFileSync(cfg, "utf8"));
+  const writeCfg = (c) => (fs.mkdirSync(path.dirname(cfg), { recursive: true }), fs.writeFileSync(cfg, JSON.stringify(c)));
+  try {
+    await fn({ w, go, cfg, readCfg, writeCfg });
+  } finally {
+    w.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const START = { code: "K7QF-2M9X", poll_secret: "cfp_secret", address: SELF, device_name: "box", expires_at: new Date(Date.now() + 600_000).toISOString(), interval_ms: 20 };
+const APPROVED = { status: "approved", device_id: "dev2345678", device_name: "box", token: "cfm_devtoken", approved_by: "boss@corp.example", address: SELF };
+
+test("login: prints the code to email, polls until approved, writes a private config", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": (r, reqs) => (reqs.filter((x) => x.path === "/pair/poll").length < 3 ? [200, { status: "pending" }] : [200, APPROVED]),
+  }, async ({ w, go, cfg, readCfg }) => {
+    const { out, err, code } = await go(["login", "--url", w.url + "/", "--name", "box"]);
+    assert.equal(code, 0, err);
+    assert.match(out, /to: +claude@agent\.example\.com/);
+    assert.match(out, /subject: +K7QF-2M9X/);
+    assert.match(out, /mailto:claude@agent\.example\.com\?subject=K7QF-2M9X/);
+    assert.match(out, /Logged in: this machine is device "box" \(dev2345678\), approved by boss@corp\.example/);
+    assert.deepEqual(w.reqs[0].body, { name: "box" });
+    assert.equal(w.reqs[0].auth, undefined);
+    assert.ok(w.reqs.filter((r) => r.path === "/pair/poll").every((r) => r.body.poll_secret === "cfp_secret"));
+    assert.deepEqual(readCfg(), { url: w.url, token: "cfm_devtoken", device_id: "dev2345678", device_name: "box" });
+    assert.equal(fs.statSync(cfg).mode & 0o777, 0o600);
+  }));
+
+test("login again revokes this machine's previous device token", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": [200, APPROVED],
+    "DELETE /api/devices/self": [200, { revoked: "devOLD0000", self: true }],
+  }, async ({ w, go, readCfg, writeCfg }) => {
+    writeCfg({ url: w.url, token: "cfm_oldtoken", device_id: "devOLD0000", device_name: "box" });
+    const { out, err, code } = await go(["login"]);
+    assert.equal(code, 0, err);
+    const del = w.reqs.find((r) => r.method === "DELETE");
+    assert.equal(del.auth, "Bearer cfm_oldtoken");
+    assert.match(out, /Revoked this machine's previous token \(devOLD0000\)/);
+    assert.equal(readCfg().token, "cfm_devtoken");
+  }));
+
+test("login keeps polling through a server error", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": (r, reqs) => (reqs.filter((x) => x.path === "/pair/poll").length < 3 ? [500, { error: "D1 hiccup" }] : [200, APPROVED]),
+  }, async ({ w, go, readCfg }) => {
+    const { err, code } = await go(["login", "--url", w.url]);
+    assert.equal(code, 0, err);
+    assert.equal(readCfg().token, "cfm_devtoken");
+  }));
+
+test("login gives up after repeated server errors, with the server's message", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": [500, { error: "no such table: devices" }],
+  }, async ({ w, go, cfg }) => {
+    const { err, code } = await go(["login", "--url", w.url]);
+    assert.equal(code, 1);
+    assert.match(err, /no such table: devices/);
+    assert.equal(w.reqs.filter((r) => r.path === "/pair/poll").length, 5);
+    assert.ok(!fs.existsSync(cfg));
+  }));
+
+test("login: an expired code exits 3 and writes nothing", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": [410, { status: "expired", error: "expired", code: "PAIRING_EXPIRED" }],
+  }, async ({ w, go, cfg }) => {
+    const { err, code } = await go(["login", "--url", w.url]);
+    assert.equal(code, 3);
+    assert.match(err, /expired/);
+    assert.ok(!fs.existsSync(cfg));
+  }));
+
+test("login: email login turned off is explained", () =>
+  withAuthWorker({
+    "POST /pair/start": [409, { error: "email login is off because TRUSTED_SENDERS is not set", code: "PAIRING_UNAVAILABLE" }],
+  }, async ({ w, go }) => {
+    const { err, code } = await go(["login", "--url", w.url]);
+    assert.equal(code, 1);
+    assert.match(err, /TRUSTED_SENDERS is not set \[PAIRING_UNAVAILABLE\]/);
+  }));
+
+test("login --token-stdin exchanges the admin token for a device token, without email", () =>
+  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cfm_devtoken" }] }, async ({ w, go, readCfg }) => {
+    const { out, err, code } = await go(["login", "--url", w.url, "--name", "box", "--token-stdin"], { input: "admin-token-0123456789\n" });
+    assert.equal(code, 0, err);
+    assert.equal(w.reqs.length, 1);
+    assert.equal(w.reqs[0].auth, "Bearer admin-token-0123456789");
+    assert.match(out, /device "box" \(dev2345678\)\./);
+    assert.equal(readCfg().token, "cfm_devtoken");
+  }));
+
+test("login replaces a shared token already in the config with a device token", () =>
+  withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cfm_devtoken" }] }, async ({ w, go, readCfg, writeCfg }) => {
+    writeCfg({ url: w.url, token: "old-shared-token-0123456789" });
+    const { out, code } = await go(["login"]);
+    assert.equal(code, 0);
+    assert.equal(w.reqs[0].auth, "Bearer old-shared-token-0123456789");
+    assert.match(out, /replacing the shared token/);
+    assert.equal(readCfg().token, "cfm_devtoken");
+  }));
+
+test("login falls back to email when the config's shared token is refused", () =>
+  withAuthWorker({
+    "POST /api/devices": [401, { error: "unauthorized" }],
+    "POST /pair/start": [200, START],
+    "POST /pair/poll": [200, APPROVED],
+  }, async ({ w, go, readCfg, writeCfg }) => {
+    writeCfg({ url: w.url, token: "stale-token-0123456789" });
+    const { err, code } = await go(["login"]);
+    assert.equal(code, 0, err);
+    assert.match(err, /was refused/);
+    assert.equal(readCfg().token, "cfm_devtoken");
+  }));
+
+test("login --token against a Worker without device tokens saves the admin token itself", () =>
+  withAuthWorker({}, async ({ w, go, readCfg }) => {
+    const { out, code } = await go(["login", "--url", w.url, "--token=admin-token-0123456789"]);
+    assert.equal(code, 0);
+    assert.match(out, /predates per-device tokens/);
+    assert.deepEqual(readCfg(), { url: w.url, token: "admin-token-0123456789" });
+  }));
+
+test("login --token with a wrong token fails and keeps the config", () =>
+  withAuthWorker({ "POST /api/devices": [401, { error: "unauthorized" }] }, async ({ w, go, readCfg, writeCfg }) => {
+    writeCfg({ url: w.url, token: "cfm_keepme" });
+    const { err, code } = await go(["login", "--token=wrong"]);
+    assert.equal(code, 1);
+    assert.match(err, /refused the admin token/);
+    assert.equal(readCfg().token, "cfm_keepme");
+  }));
+
+test("logout revokes this device and removes its token, keeping the URL", () =>
+  withAuthWorker({ "DELETE /api/devices/self": [200, { revoked: "dev2345678", self: true }] }, async ({ w, go, readCfg, writeCfg }) => {
+    writeCfg({ url: w.url, token: "cfm_devtoken", device_id: "dev2345678", device_name: "box" });
+    const { out, code } = await go(["logout"]);
+    assert.equal(code, 0);
+    assert.equal(w.reqs[0].auth, "Bearer cfm_devtoken");
+    assert.match(out, /Revoked this machine's token/);
+    assert.deepEqual(readCfg(), { url: w.url });
+  }));
+
+test("devices lists and revokes; a revoked token gets a login hint", () =>
+  withAuthWorker({
+    "GET /api/status": [200, { address: SELF, api_version: 3, features: ["devices"] }],
+    "GET /api/devices": [200, { devices: [
+      { id: "dev2345678", name: "box", created_at: ago(60), last_used_at: ago(1), approved_by: "boss@corp.example", current: true },
+      { id: "dev3456789", name: "ci\u001b[31m", created_at: ago(90), last_used_at: null, approved_by: "admin-token", current: false },
+    ] }],
+    "DELETE /api/devices/dev3456789": [200, { revoked: "dev3456789" }],
+    "DELETE /api/devices/dev4567892": [401, { error: "unauthorized" }],
+  }, async ({ w, go }) => {
+    const env = { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_devtoken" };
+    const list = await go(["devices"], { env });
+    assert.equal(list.code, 0, list.err);
+    assert.match(list.out, /^\* dev2345678 box +added .*approved by boss@corp\.example, used /m);
+    assert.match(list.out, /^ {2}dev3456789 ci +added .*via admin token, never used/m);
+    assert.doesNotMatch(list.out, /\x1b\[31m/);
+    const rv = await go(["devices", "revoke", "dev3456789"], { env });
+    assert.equal(rv.out.trim(), "revoked: dev3456789");
+    const bad = await go(["devices", "revoke", "dev4567892"], { env });
+    assert.equal(bad.code, 1);
+    assert.match(bad.err, /revoked or is unknown; run `cfmail login`/);
+  }));
+
+test("not configured points at cfmail login", () =>
+  withAuthWorker({}, async ({ go }) => {
+    const { err, code } = await go(["inbox"]);
+    assert.equal(code, 2);
+    assert.match(err, /run `cfmail login --url/);
+  }));

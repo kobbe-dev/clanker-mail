@@ -33,8 +33,8 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# config.env -> JSON secrets file plus API_TOKEN (CFMAIL_TOKEN or the CLI config's; else the Worker's is
-# kept; else a new one is generated),
+# config.env -> JSON secrets file plus API_TOKEN, the optional admin token (CFMAIL_TOKEN or the CLI
+# config's, unless that is a device token; else the Worker's is kept; else a new one is generated),
 # and --var flags for the plain settings that older config.env files also carry.
 (umask 077; CFG="$cfg" HAS_TOKEN="$has_token" node -e '
   const fs = require("fs");
@@ -58,16 +58,20 @@ trap 'rm -rf "$tmp"' EXIT
   if (!out.ALLOWED_RECIPIENTS) out.ALLOWED_RECIPIENTS = "anyone";
   let token = process.env.CFMAIL_TOKEN;
   if (!token) try { token = JSON.parse(fs.readFileSync(process.env.CFG, "utf8")).token; } catch {}
+  if (token && token.startsWith("cfm_")) token = undefined; // a device token (cfmail login), not the admin token
   if (token && (token.length < 16 || /change-?me|example|placeholder/i.test(token))) {
     console.error("The API token in CFMAIL_TOKEN or the CLI config is shorter than 16 characters or a placeholder, and the Worker refuses those.");
     console.error("Remove the token from the CLI config (a new one is generated, and other machines need it), or set a longer one.");
     process.exit(1);
   }
   if (token) out.API_TOKEN = token;
-  else if (!process.env.HAS_TOKEN) out.API_TOKEN = require("crypto").randomBytes(32).toString("base64url");
+  else if (!process.env.HAS_TOKEN) {
+    out.API_TOKEN = require("crypto").randomBytes(32).toString("base64url");
+    fs.writeFileSync(process.argv[3], "1");
+  }
   fs.writeFileSync(process.argv[1], JSON.stringify(out));
   fs.writeFileSync(process.argv[2], vars.map((v) => v + "\n").join(""));
-' "$tmp/secrets.json" "$tmp/vars")
+' "$tmp/secrets.json" "$tmp/vars" "$tmp/generated")
 vars=()
 while IFS= read -r v; do vars+=(--var "$v"); done < "$tmp/vars"
 
@@ -91,17 +95,40 @@ fi
 
 echo
 echo "Deployed: $url"
-if grep -q '"API_TOKEN"' "$tmp/secrets.json"; then
-  mkdir -p "$(dirname "$cfg")"
-  (umask 077; URL="$url" CFG="$cfg" node -e '
-    const fs = require("fs");
-    const { API_TOKEN } = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-    fs.writeFileSync(process.env.CFG, JSON.stringify({ url: process.env.URL, token: API_TOKEN }, null, 2) + "\n", { mode: 0o600 });
-  ' "$tmp/secrets.json")
-  chmod 600 "$cfg"
-  echo "CLI config written to $cfg"
+generated=""
+[ -f "$tmp/generated" ] && generated=1
+if CFG="$cfg" URL="$url" node -e '
+  const c = JSON.parse(require("fs").readFileSync(process.env.CFG, "utf8"));
+  process.exit(c.token && (c.url || "").replace(/\/+$/, "") === process.env.URL ? 0 : 1);' 2>/dev/null; then
+  echo "This machine is already logged in ($cfg)."
+  grep -q '"token": *"cfm_' "$cfg" || echo "It uses the admin token; 'cfmail login' gives it its own revocable token."
+elif grep -q '"API_TOKEN"' "$tmp/secrets.json"; then
+  # Give this machine a device token of its own, using the admin token we just set (new Workers can take a
+  # few seconds to answer).
+  admin=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).API_TOKEN)' "$tmp/secrets.json")
+  ok=""
+  for _ in 1 2 3 4 5; do
+    if printf '%s' "$admin" | CFMAIL_URL="" CFMAIL_TOKEN="" CFMAIL_NO_UPDATE=1 node cli/cfmail login --url "$url" --token-stdin; then ok=1; break; fi
+    sleep 3
+  done
+  if [ -z "$ok" ]; then
+    mkdir -p "$(dirname "$cfg")"
+    (umask 077; URL="$url" CFG="$cfg" ADMIN="$admin" node -e '
+      const fs = require("fs");
+      fs.writeFileSync(process.env.CFG, JSON.stringify({ url: process.env.URL, token: process.env.ADMIN }, null, 2) + "\n", { mode: 0o600 });')
+    chmod 600 "$cfg"
+    echo "Could not log in with a device token; wrote the admin token to $cfg instead."
+  fi
 else
-  echo "Kept the Worker's existing API_TOKEN (no local CLI config). The installer below asks for it."
+  echo "Kept the Worker's existing API_TOKEN. Log this machine in with: cfmail login --url $url"
+fi
+if [ -n "$generated" ]; then
+  # Shown whichever branch ran above: it is set on the Worker now, and this is the only copy.
+  admin=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).API_TOKEN)' "$tmp/secrets.json")
+  echo
+  echo "Generated the Worker's admin token (API_TOKEN). It is shown only now; keep it in a password manager."
+  echo "It is the way in when email login isn't possible (cfmail login --token):"
+  echo "  $admin"
 fi
 echo
 echo "Install the CLI and skill (here or on any machine):  curl -fsSL $url/install | sh"

@@ -4,6 +4,8 @@
 // Config (first found wins):
 //   env CFMAIL_URL + CFMAIL_TOKEN
 //   ~/.config/cfmail/config.json  {"url": "https://agent-mail.xxx.workers.dev", "token": "..."}
+// `cfmail login` writes the config: it pairs this machine by email (or exchanges the admin token)
+// and stores a per-device token that `cfmail devices revoke` can cut off on its own.
 //
 // The Worker serves the CLI and skill it was deployed with. When an API response says the Worker
 // carries a different version, this file and the installed skill replace themselves with the Worker's
@@ -46,6 +48,16 @@ Writing
   cfmail reply <id> [--all] [--attach FILE]... [--as ADDR] [BODY...]
   cfmail forward <id> --to a@x [--no-attachments] [--as ADDR] [BODY...]   BODY: a note above it
 
+Setup
+  cfmail login [--url URL] [--name NAME]  Give this machine its own token: you approve it by emailing
+                                         a code from one of your trusted addresses. Writes the config.
+  cfmail login --token[=T] | --token-stdin
+                                         Same, using the Worker's admin token (API_TOKEN) instead of
+                                         email; --token alone asks for it without echoing
+  cfmail logout                          Revoke this machine's token and remove it from the config
+  cfmail devices                         List paired machines (* = this one)
+  cfmail devices revoke <id>...          Cut one off; the others keep working
+
 Organizing (each takes one or more ids, or --from X to act on matching inbox mail)
   cfmail mark-read | unread | archive | unarchive | delete | restore <id>...
                                          delete moves to trash (restorable for 30 days)
@@ -60,7 +72,7 @@ BODY is the remaining arguments (put -- before them if a word starts with -), --
 --body-file path, or stdin via --body - (stdin is never read implicitly).
 --html-file path adds an HTML part. -n defaults to 20; when a list is full it prints how to page.
 --json: compact JSON (untrusted messages carry "_trust":"untrusted"); --json-full: raw server JSON.
-Config: CFMAIL_URL/CFMAIL_TOKEN env vars, or ~/.config/cfmail/config.json {"url","token"}.
+Config: written by cfmail login (~/.config/cfmail/config.json), or CFMAIL_URL/CFMAIL_TOKEN env vars.
 Updates: cfmail and the skill follow the deployed Worker automatically (CFMAIL_NO_UPDATE=1 turns it off).
 `;
 
@@ -72,15 +84,16 @@ function parseArgs(argv) {
   const short = { n: "limit", o: "out", h: "help" };
   const bool = new Set([
     "unread", "trusted", "all", "peek", "html", "raw", "json", "json_full", "help",
-    "archived", "trash", "links", "full", "no_attachments", "save_attachments",
+    "archived", "trash", "links", "full", "no_attachments", "save_attachments", "token_stdin",
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "since", "from",
-    "before", "max_chars", "attach", "as",
+    "before", "max_chars", "attach", "as", "url", "name",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
-  const optional = new Set(["save"]);
+  // "--token" alone prompts for it; a token starting with "-" needs "--token=...".
+  const optional = new Set(["save", "token"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
@@ -111,19 +124,42 @@ function die(msg, code = 1) {
 
 // ------------------------------------------------------------ config + http
 
+const cfgPath = () => path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "cfmail", "config.json");
+
+function readConfigFile() {
+  const file = cfgPath();
+  if (!fs.existsSync(file)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) {
+    die(`bad config ${file}: ${e.message}`);
+  }
+}
+
+/** Replace the config file atomically, readable only by this user. */
+function writeConfigFile(c) {
+  const file = cfgPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(c, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+const DEVICE_PREFIX = "cfm_";
+
 function config() {
   let url = process.env.CFMAIL_URL;
   let token = process.env.CFMAIL_TOKEN;
+  const source = token ? "env" : "file";
   if (!url || !token) {
-    const file = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "cfmail", "config.json");
-    if (fs.existsSync(file)) {
-      const c = JSON.parse(fs.readFileSync(file, "utf8"));
-      url ||= c.url;
-      token ||= c.token;
-    }
+    const c = readConfigFile();
+    url ||= c.url;
+    token ||= c.token;
   }
-  if (!url || !token) die("not configured: set CFMAIL_URL and CFMAIL_TOKEN, or write ~/.config/cfmail/config.json", 2);
-  return { url: url.replace(/\/+$/, ""), token };
+  if (!url || !token) {
+    die(`not configured: run \`cfmail login${url ? "" : " --url https://<your worker>"}\` (or set CFMAIL_URL and CFMAIL_TOKEN)`, 2);
+  }
+  return { url: url.replace(/\/+$/, ""), token, source };
 }
 
 async function api(method, p, body, { raw = false, soft = false } = {}) {
@@ -148,6 +184,9 @@ async function api(method, p, body, { raw = false, soft = false } = {}) {
       const j = await res.json();
       msg = `${j.error}${j.code ? ` [${j.code}]` : ""} (HTTP ${res.status})`;
     } catch {}
+    if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
+      ? ": this machine's token was revoked or is unknown; run `cfmail login` to pair it again"
+      : ": run `cfmail login` to pair this machine";
     if (soft) throw Object.assign(new Error(msg), { status: res.status });
     die(msg);
   }
@@ -842,6 +881,220 @@ async function changeState(cmd, pos, opts) {
   if (failed.length) process.exit(1);
 }
 
+// ------------------------------------------------------------ login, logout, devices
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function readStdin() {
+  const chunks = [];
+  for await (const ch of process.stdin) chunks.push(ch);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Ask on the terminal without echoing (raw mode). */
+function promptHidden(question) {
+  if (!process.stdin.isTTY) die("--token without a value needs a terminal; use --token-stdin or --token=VALUE");
+  process.stderr.write(question);
+  return new Promise((resolve) => {
+    let s = "";
+    const finish = () => {
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+      process.stdin.off("data", onData);
+      process.stderr.write("\n");
+      resolve(s.trim());
+    };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === "\r" || ch === "\n") return finish();
+        if (ch === "\u0003") { process.stdin.setRawMode(false); process.stderr.write("\n"); process.exit(130); }
+        if (ch === "\u007f" || ch === "\b") s = s.slice(0, -1);
+        else s += ch;
+      }
+    };
+    process.stdin.setRawMode(true);
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", onData);
+    process.stdin.resume();
+  });
+}
+
+/** POST without the config's token. Returns {status, data}; data is {} when the body isn't JSON. */
+async function postJson(base, p, body, token) {
+  let res;
+  try {
+    res = await fetch(base + p, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    throw new Error(`request to ${base} failed: ${e.cause?.message ?? e.message}`);
+  }
+  let data = {};
+  try { data = await res.json(); } catch {}
+  return { status: res.status, data };
+}
+
+const errText = (r) => `${r.data.error ?? "unexpected response"}${r.data.code ? ` [${r.data.code}]` : ""} (HTTP ${r.status})`;
+
+function saveLogin(url, token, extra = {}) {
+  const c = readConfigFile();
+  for (const k of ["device_id", "device_name"]) delete c[k];
+  writeConfigFile({ ...c, url, token, ...extra });
+}
+
+async function loggedIn(url, d, how) {
+  const old = readConfigFile();
+  saveLogin(url, d.token, { device_id: d.device_id, device_name: d.device_name });
+  console.log(`Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${how}.`);
+  console.log(dim(`Config: ${cfgPath()}. Revoke it any time with: cfmail devices revoke ${d.device_id}`));
+  // Logging in again replaces this machine's device token: revoke the old one so it doesn't linger.
+  if (old.token?.startsWith(DEVICE_PREFIX) && old.token !== d.token && (old.url ?? "").replace(/\/+$/, "") === url) {
+    const label = old.device_id ? ` (${cleanLine(old.device_id)})` : "";
+    try {
+      const r = await fetch(`${url}/api/devices/self`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${old.token}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (r.ok) console.log(dim(`Revoked this machine's previous token${label}.`));
+      else if (r.status !== 401) throw new Error(`HTTP ${r.status}`);
+    } catch (e) {
+      process.stderr.write(`cfmail: could not revoke the previous token${label} (${e.message}); see cfmail devices\n`);
+    }
+  }
+  if (process.env.CFMAIL_TOKEN) {
+    process.stderr.write("cfmail: note: CFMAIL_TOKEN is set and overrides the config; unset it to use this device token\n");
+  }
+}
+
+async function login(opts) {
+  const saved = readConfigFile();
+  const url = String((typeof opts.url === "string" && opts.url) || process.env.CFMAIL_URL || saved.url || "").trim().replace(/\/+$/, "");
+  if (!url) die("usage: cfmail login --url https://agent-mail.<subdomain>.workers.dev");
+  if (!/^https?:\/\/[^\s/]+/.test(url)) die(`not a URL: ${url}`);
+  const name = clean(opts.name ?? os.hostname()).trim().slice(0, 64) || "device";
+  const sameWorker = saved.url && saved.url.replace(/\/+$/, "") === url;
+
+  // Admin token: given explicitly, or a shared token already in the config (from before device tokens).
+  let admin;
+  let explicit = true;
+  if (opts.token_stdin) admin = (await readStdin()).trim();
+  else if (opts.token === true) admin = await promptHidden(`Admin token (API_TOKEN) for ${url}: `);
+  else if (typeof opts.token === "string") admin = opts.token.trim();
+  else if (sameWorker && saved.token && !saved.token.startsWith(DEVICE_PREFIX)) [admin, explicit] = [saved.token, false];
+  if (explicit && admin === "") die("empty admin token");
+
+  if (admin) {
+    const r = await postJson(url, "/api/devices", { name }, admin).catch((e) => die(e.message));
+    if (r.status === 201) {
+      await loggedIn(url, r.data, explicit ? "" : ", replacing the shared token in the config (the Worker's API_TOKEN still works)");
+      return;
+    }
+    if (r.status === 404 && /no route/.test(r.data.error ?? "")) {
+      // The Worker predates device tokens: the admin token is all there is.
+      if (explicit) {
+        saveLogin(url, admin);
+        console.log(`Saved the token in ${cfgPath()}. This Worker predates per-device tokens; redeploy it, then run cfmail login again.`);
+      } else console.log("This Worker predates per-device tokens; the config's token keeps working. Redeploy it, then run cfmail login again.");
+      return;
+    }
+    if (explicit) die(`the Worker refused the admin token: ${errText(r)}`);
+    process.stderr.write(`cfmail: the token in the config was refused (${errText(r)}); logging in by email instead\n`);
+  }
+
+  const start = await postJson(url, "/pair/start", { name }).catch((e) => die(e.message));
+  if (start.status === 404) die(`${url} doesn't offer email login (an older Worker?); redeploy it, or use cfmail login --token`);
+  if (start.status !== 200) die(errText(start));
+  const { code, poll_secret, address, expires_at } = start.data;
+  const interval = Math.min(Math.max(Number(start.data.interval_ms) || 3000, 200), 30_000);
+  const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve cfmail login for "${name}".`)}`;
+  const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
+  console.log(`To approve this machine ("${name}"), send an email`);
+  console.log(`  from:     one of your trusted addresses (TRUSTED_SENDERS)`);
+  console.log(`  to:       ${bold(address)}`);
+  console.log(`  subject:  ${bold(code)}   (just the code, not a reply)`);
+  console.log(dim(`  or open:  ${mailto}`));
+  console.log(`The code expires in ${mins} minutes. Waiting for the email… (Ctrl-C to cancel)`);
+
+  const deadline = Date.now() + 20 * 60_000; // the Worker expires the code; this only guards a stuck server
+  let failures = 0;
+  while (Date.now() < deadline) {
+    await sleep(interval);
+    let r;
+    try {
+      r = await postJson(url, "/pair/poll", { poll_secret });
+    } catch (e) {
+      if (++failures >= 5) die(e.message);
+      continue;
+    }
+    if (r.status === 200 && r.data.status === "pending") continue;
+    if (r.status >= 500) {
+      // The Worker keeps an approval it couldn't hand out yet, so a server error is worth retrying.
+      if (++failures >= 5) die(errText(r));
+      continue;
+    }
+    failures = 0;
+    if (r.status === 200 && r.data.status === "approved") {
+      return await loggedIn(url, r.data, r.data.approved_by ? `, approved by ${cleanLine(r.data.approved_by)}` : "");
+    }
+    if (r.status === 410) die("the code expired before the email arrived; run cfmail login again (check that the mail came from a trusted address and passed DMARC)", 3);
+    die(errText(r));
+  }
+  die("gave up waiting for the approval email", 3);
+}
+
+async function logout(opts) {
+  const { url, token, source } = config();
+  if (token.startsWith(DEVICE_PREFIX)) {
+    await api("DELETE", "/api/devices/self", null, { soft: true }).catch((e) => {
+      if (e.status !== 401) die(`could not revoke this machine's token: ${e.message}`);
+    });
+  }
+  if (source === "env") {
+    console.log(token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token. Unset CFMAIL_TOKEN." : "The token comes from CFMAIL_TOKEN; unset it.");
+    return;
+  }
+  const c = readConfigFile();
+  for (const k of ["token", "device_id", "device_name"]) delete c[k];
+  writeConfigFile(c);
+  console.log(`${token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token and removed" : "Removed"} it from ${cfgPath()}.${url ? ` Log in again with: cfmail login` : ""}`);
+}
+
+async function devices(pos, opts) {
+  await requireFeature("devices", "devices");
+  const [sub, ...ids] = pos;
+  if (sub === "revoke" || sub === "rm") {
+    if (!ids.length) die("usage: cfmail devices revoke <id>...");
+    const done = [];
+    let failed = false;
+    for (const id of ids) {
+      if (!ID_RE.test(id)) die(`not a device id: ${id}`);
+      const r = await api("DELETE", `/api/devices/${id}`, null, { soft: true }).catch((e) => {
+        process.stderr.write(`cfmail: ${id}: ${e.message}\n`);
+        failed = true;
+      });
+      if (r) done.push(r);
+    }
+    if (opts.json || opts.json_full) console.log(JSON.stringify({ revoked: done.map((r) => r.revoked) }));
+    else if (done.length) console.log(`revoked: ${done.map((r) => r.revoked).join(" ")}`);
+    if (done.some((r) => r.self)) process.stderr.write("cfmail: that was this machine; run cfmail login to pair it again\n");
+    if (failed) process.exit(1);
+    return;
+  }
+  if (sub) die("usage: cfmail devices [revoke <id>...]");
+  const { devices: list } = await api("GET", "/api/devices");
+  if (opts.json || opts.json_full) return console.log(JSON.stringify(list, null, opts.json_full ? 2 : 0));
+  if (!list.length) return console.log("no paired devices (the admin token isn't listed)");
+  for (const d of list) {
+    const used = d.last_used_at ? `used ${when(d.last_used_at)}` : "never used";
+    const by = d.approved_by === "admin-token" ? "via admin token" : `approved by ${cleanLine(d.approved_by)}`;
+    console.log(`${d.current ? "*" : " "} ${d.id} ${cleanLine(d.name)}  ${dim(`added ${when(d.created_at)}, ${by}, ${used}`)}`);
+  }
+}
+
 // ------------------------------------------------------------ commands
 
 async function main() {
@@ -871,6 +1124,8 @@ async function main() {
       console.log(`send quota: ${s.recipients_24h}/${s.daily_send_limit} recipients in last 24h`);
       console.log(dim(`trusted senders: ${s.trusted_senders.join(", ") || "(none)"}`));
       console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
+      if (s.auth?.kind === "device") console.log(dim(`this machine: device "${cleanLine(s.auth.device_name)}" (${s.auth.device_id})`));
+      else if (s.auth?.kind === "admin") console.log(dim("this machine uses the admin token; `cfmail login` gives it its own revocable token"));
       if (!s.api_version) console.log(dim(`worker predates attachments/forward/trash: redeploy to enable them`));
       return;
     }
@@ -998,6 +1253,15 @@ async function main() {
       fs.writeFileSync(out, buf);
       return console.log(`saved ${out} (${res.headers.get("x-content-type")}, ${fmtSize(buf.length)})`);
     }
+
+    case "login":
+      return login(opts);
+
+    case "logout":
+      return logout(opts);
+
+    case "devices":
+      return devices(pos, opts);
 
     case "mark-read":
     case "unread":
