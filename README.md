@@ -1,18 +1,26 @@
 # agent-mail
 
-Give your AI agents their own email address on Cloudflare — receive, send, wait for verification codes, and manage mail from the `cfmail` CLI, a Claude Code skill, or a local web UI.
+Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `cfmail` CLI, a Claude Code skill, or a local web UI.
 
-No external database (uses a SQLite Durable Object + R2), no API keys to copy between laptops, and the CLI auto-updates whenever you redeploy the Worker.
+Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable Object + R2 for attachments).
+
+![cfmail local web UI in dark mode](docs/ui-dark.png)
 
 ---
 
 ## Quick Start
 
-### 1. Deploy the Worker
-
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/agent-mail)
 
-Leave the Git repo and build/deploy command defaults as-is, and fill in the two settings:
+**Or paste this into your AI agent to have it set things up with you:**
+
+```text
+Help me set up https://github.com/tordrt/agent-mail so you can have your own email-address and inbox
+```
+
+### 1. Deploy the Worker
+
+Click **Deploy to Cloudflare** above, leave the Git repo and build/deploy command defaults as-is, and fill in the two settings:
 
 | Setting | Example | What it does |
 |---|---|---|
