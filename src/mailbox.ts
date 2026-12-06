@@ -85,6 +85,22 @@ const MIGRATIONS = [
     approved_by     TEXT
   );
   CREATE INDEX idx_pairings_expires ON pairings (expires_at);`,
+
+  // cfmail setup-check: a test mail to one of your trusted addresses, and whether your reply came back.
+  `CREATE TABLE setup_checks (
+    id              TEXT PRIMARY KEY,
+    code            TEXT NOT NULL UNIQUE,        -- 8 chars in the test mail's subject; the reply carries it back
+    to_addr         TEXT NOT NULL,               -- the trusted address the test went to; only a reply from it counts
+    requested_by    TEXT NOT NULL,               -- device id, or 'admin-token'
+    created_at      TEXT NOT NULL,
+    expires_at      TEXT NOT NULL,
+    sent_id         TEXT,                        -- our messages.id of the test mail (it counts against the send quota)
+    message_id      TEXT,                        -- its Message-ID, matched against the reply's In-Reply-To
+    replied_at      TEXT,
+    reply_dmarc     TEXT,                        -- DMARC result of the reply, as Email Routing stamped it
+    reply_trusted   INTEGER                      -- 1 if the reply passed the same check that marks mail trusted
+  );
+  CREATE INDEX idx_setup_checks_created ON setup_checks (created_at);`,
 ];
 
 function migrate(storage: DurableObjectStorage): void {

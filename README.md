@@ -30,7 +30,7 @@ This copies the repo into your GitHub account, creates the R2 bucket and the mai
 | `ALLOWED_RECIPIENTS` | Who the agent may send to. `anyone` = no restriction (still capped by `DAILY_SEND_LIMIT`); `none` = sending disabled |
 | `FORWARD_TO` | Optional copy of every inbound mail to a verified address. `none` to skip |
 
-Then open the Worker's URL (`https://agent-mail.<subdomain>.workers.dev`). It shows a setup checklist and the install command.
+Then open the Worker's URL (`https://agent-mail.<subdomain>.workers.dev`). It shows a setup checklist, links straight to the two Cloudflare dashboard pages below, and the install command.
 
 ### Option B: from a clone
 
@@ -43,10 +43,14 @@ Upgrading a clone from before the Worker moved to the repo root: run `./deploy.s
 
 ### Then, in the Cloudflare dashboard (both options)
 
-- **Email Service → Email Sending → Onboard Domain** for the domain of `FROM_ADDRESS`. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically.
-- **Email Routing**: enable it on that domain, then **Routing rules → Catch-all address → Send to a Worker → `agent-mail`**, so every address on the domain reaches the Worker (see [Addresses](#addresses)). A custom-address rule for just `FROM_ADDRESS` also works (or uncomment `"addresses"` in `wrangler.jsonc` and Wrangler creates it on every deploy), but then only that address and its `+tags` receive mail.
+The Worker's setup page links straight to both pages (`dash.cloudflare.com/?to=/:account/…` links, so the dashboard picks your account; you pick the domain on the page). Use `FROM_ADDRESS`'s **exact** domain: for `claude@agent.yourdomain.com` that's `agent.yourdomain.com`.
 
-The setup page ticks off receiving and sending once the first mail goes each way.
+- **Sending:** [Email Service → Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending) → **Onboard Domain** → that domain. This adds the SPF, DKIM and DMARC records on `cf-bounce.` automatically. A subdomain is onboarded on its own: onboarding the parent domain doesn't cover it.
+- **Receiving:** [Email Service → Email Routing](https://dash.cloudflare.com/?to=/:account/email-service/routing) → select the zone (your apex domain), then:
+  - `FROM_ADDRESS` on the apex (`claude@yourdomain.com`): **Routing Rules → Catch-all → Send to a Worker → `agent-mail`**, so every address on the domain reaches the Worker (see [Addresses](#addresses)).
+  - On a subdomain (`claude@agent.yourdomain.com`): catch-all rules only work on the apex. Add the subdomain under **Settings → Subdomains**, then **Routing Rules → Create address** for `FROM_ADDRESS` → **Send to a Worker → `agent-mail`**. Each other address needs its own rule (or list them in `"addresses"` in `wrangler.jsonc` and Wrangler creates the rules on every deploy). Turn on **Settings → Subaddressing** so `+tag` addresses match the rule.
+
+Then check both with `cfmail setup-check` once the CLI is installed (see [Check the setup](#check-the-setup)).
 
 Notes:
 - Email Sending is in **beta**.
@@ -55,7 +59,7 @@ Notes:
 
 ## Addresses
 
-With the catch-all rule, any address on the domain receives mail, with no setup. It all lands in the one inbox, and lists show `[to research@…]` for mail that wasn't sent to `FROM_ADDRESS`.
+With the catch-all rule (apex domains only), any address on the domain receives mail, with no setup. On a subdomain, each address needs its own routing rule, and `+tags` need Subaddressing turned on. It all lands in the one inbox, and lists show `[to research@…]` for mail that wasn't sent to `FROM_ADDRESS`.
 
 - `cfmail inbox --to research@agent.yourdomain.com` (also `search` and `wait`) keeps only mail delivered to that address. Without a `+tag` it includes the address's `+tags`; with one it matches exactly.
 - `cfmail send --as research@agent.yourdomain.com …` sends from another address on the domain. Addresses on other domains are refused (`SENDER_NOT_ALLOWED`). Because any logged-in machine (and the admin token) can send as **any** address on that domain, give agents a domain of their own (such as `agent.yourdomain.com`), never one people use.
@@ -83,6 +87,23 @@ Logged in: this machine is device "laptop" (h3kq9m2xab), approved by you@gmail.c
 ```
 
 The machine gets its own token in `~/.config/cfmail/config.json` (mode 600). No secret to copy around. The same script also works from GitHub (`https://raw.githubusercontent.com/tordrt/agent-mail/main/install.sh`), where it asks for the URL too. For CI or other headless machines, set `CFMAIL_URL` and `CFMAIL_TOKEN` (a device token from `cfmail login --token` on any machine, then copied from its config).
+
+## Check the setup
+
+`cfmail setup-check` proves both dashboard steps in about a minute:
+
+```
+✓ Worker    https://agent-mail.you.workers.dev answers, and this machine is logged in
+✓ Sending   sent "agent-mail setup check 7F3K-9QMX" from claude@agent.yourdomain.com to you@gmail.com
+            Reply to it from you@gmail.com (any text). Waiting up to 10 min… (Ctrl-C to stop)
+✓ Receiving your reply reached the Worker
+✓ Trust     DMARC passed: mail from you@gmail.com is trusted
+All set: sending and receiving both work.
+```
+
+When a step fails it says which one, with the dashboard link that fixes it: a sending-domain error points at onboarding the exact domain, `E_RECIPIENT_PLAN_RESTRICTED` at verifying the address or the Paid plan, no reply at the routing rule, and a reply that failed DMARC at why your logins would be refused too. Exit code 0 when all pass, 3 when no reply came (`--timeout` seconds, default 600), 1 otherwise. `--json` prints the result.
+
+The test mail goes only to the address that approved this machine or a full address in `TRUSTED_SENDERS` (`--to` picks one), never to an address you don't already trust. It's an authenticated API call (`POST /api/setup-check`), not a button on the public setup page, so strangers can't make the Worker send anything. At most one goes out per 2 minutes and 10 per day, and it counts as ordinary outbound mail: `ALLOWED_RECIPIENTS` and the daily quota apply, and it's in `sent`. Your reply is consumed for the check, not put in the inbox.
 
 ## Auth
 
@@ -127,6 +148,8 @@ Self-update only replaces installed copies: never when the file or its folder is
 | GET | `/api/devices` | `{devices: [{id, name, created_at, last_used_at, approved_by, current}]}` |
 | POST | `/api/devices` | `{name}` → `{device_id, device_name, token}`. Admin token only (`ADMIN_ONLY`) |
 | DELETE | `/api/devices/:id` | Revoke (`self` = the calling device) |
+| POST | `/api/setup-check` | `{to?}` → sends the test mail (201) and returns `{id, to, from, subject, status: "waiting", expires_at, links}`. Errors: `SETUP_CHECK_RECIPIENT`, `SETUP_CHECK_BUSY` (429), the send errors, and they carry `links` too |
+| GET | `/api/setup-check/:id` | `{status: "waiting"\|"replied"\|"expired", reply?: {dmarc, trusted}, links}`. `links` are the dashboard deep links (`sending`, `routing`, `workers`, `plans`) |
 | GET | `/api/messages?folder=inbox\|sent\|archived\|trash\|all&unread=1&trusted=1&has_attachment=1&q=&from=&to=&subject=&since=&cursor=&limit=` | List, newest first. Returns `{messages, next_cursor?}`. `to=` is the delivered address (plus its `+tags` when it has none); rows delivered to another address than `FROM_ADDRESS` carry `delivered_to`. `cursor` is `<created_at>\|<id>`; the older `before=<created_at>` still works |
 | GET | `/api/messages/:id[?peek=1]` | Full message (marks it read unless `peek=1`) |
 | PATCH | `/api/messages/:id` | `{is_read?, archived?, deleted?}` |

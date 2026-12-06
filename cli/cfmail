@@ -57,6 +57,10 @@ Setup
   cfmail logout                          Revoke this machine's token and remove it from the config
   cfmail devices                         List paired machines (* = this one)
   cfmail devices revoke <id>...          Cut one off; the others keep working
+  cfmail setup-check [--to ADDR] [--timeout 600]
+                                         Prove sending and receiving: the Worker mails one of your
+                                         trusted addresses, you reply, and it checks the reply arrived
+                                         and passed DMARC. Says which dashboard step to fix if not.
 
 Organizing (each takes one or more ids, or --from X to act on matching inbox mail)
   cfmail mark-read | unread | archive | unarchive | delete | restore <id>...
@@ -180,14 +184,15 @@ async function api(method, p, body, { raw = false, soft = false } = {}) {
   await selfUpdate(url, res.headers);
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
+    let data = {};
     try {
-      const j = await res.json();
-      msg = `${j.error}${j.code ? ` [${j.code}]` : ""} (HTTP ${res.status})`;
+      data = await res.json();
+      msg = `${data.error}${data.code ? ` [${data.code}]` : ""} (HTTP ${res.status})`;
     } catch {}
     if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
       ? ": this machine's token was revoked or is unknown; run `cfmail login` to pair it again"
       : ": run `cfmail login` to pair this machine";
-    if (soft) throw Object.assign(new Error(msg), { status: res.status });
+    if (soft) throw Object.assign(new Error(msg), { status: res.status, data });
     die(msg);
   }
   if (raw) return res;
@@ -1095,6 +1100,112 @@ async function devices(pos, opts) {
   }
 }
 
+// ------------------------------------------------------------ setup check
+
+// What to do about each way the test mail can fail to go out. Links come from the Worker.
+function sendingFix(e, domain, to) {
+  const l = e.data?.links ?? {};
+  switch (e.data?.code) {
+    case "E_SENDER_DOMAIN_NOT_AVAILABLE":
+    case "E_EMAIL_SENDING_NOT_READY":
+      return [
+        `Email Sending isn't ready for ${bold(domain)}. Onboard that exact domain (a subdomain is onboarded on its`,
+        `own; the parent domain doesn't cover it) and wait until it shows as verified: ${l.sending ?? "Email Service → Email Sending"}`,
+      ];
+    case "E_RECIPIENT_PLAN_RESTRICTED":
+      return [
+        `On the Workers Free plan, mail only goes to verified destination addresses. Verify ${to ?? "your address"} under`,
+        `Email Routing → Destination Addresses (${l.routing ?? "Email Service → Email Routing"}), or upgrade: ${l.plans ?? "Workers plans"}`,
+      ];
+    case "RECIPIENT_NOT_ALLOWED":
+      return ["ALLOWED_RECIPIENTS doesn't include that address; add it (or set it to anyone) to run the check."];
+    case "SETUP_CHECK_RECIPIENT":
+      return [`Pass --to with a full address from TRUSTED_SENDERS, or add your own address to TRUSTED_SENDERS (${l.workers ?? "the Worker's settings"}).`];
+    default:
+      return [];
+  }
+}
+
+function receivingFix(view, address) {
+  const domain = address.split("@")[1];
+  const l = view.links ?? {};
+  return [
+    `Check your spam folder for the test mail first. If you replied and nothing arrived, fix Email Routing: ${l.routing ?? "Email Service → Email Routing"}`,
+    `  - ${bold(address)} must go to ${bold("Send to a Worker")} → this Worker (not another one).`,
+    `  - If ${domain} is your zone's apex domain, the Catch-all rule does that for every address.`,
+    `  - If it's a subdomain, catch-all doesn't apply there: add ${domain} under Settings → Subdomains, then a rule`,
+    `    for ${address} itself.`,
+  ];
+}
+
+async function setupCheck(opts) {
+  await requireFeature("setup-check", "setup-check");
+  const json = opts.json || opts.json_full;
+  const timeout = parseInt(opts.timeout ?? "600", 10);
+  if (!(timeout >= 0)) die("--timeout takes seconds");
+  const span = timeout % 60 ? `${timeout}s` : `${timeout / 60} min`;
+  const { url } = config();
+  const s = await getStatus();
+  const domain = s.address.split("@")[1];
+  const line = (ok, label, text) => !json && console.log(`${ok === true ? c(32, "✓") : ok === false ? c(31, "✗") : dim("…")} ${label.padEnd(9)} ${text}`);
+  const more = (lines) => !json && lines.forEach((t) => console.log(`            ${t}`));
+  const finish = (view, code) => {
+    if (json) console.log(JSON.stringify(view, null, opts.json_full ? 2 : 0));
+    process.exit(code);
+  };
+
+  line(true, "Worker", `${url} answers, and this machine is logged in`);
+  let view;
+  try {
+    view = await api("POST", "/api/setup-check", opts.to ? { to: opts.to } : {}, { soft: true });
+  } catch (e) {
+    // Only a send that was tried and failed is a Sending problem; busy, misconfigured or broken isn't.
+    const code = e.data?.code ?? "";
+    if (!(e.status === 502 || /^E_/.test(code) || ["RECIPIENT_NOT_ALLOWED", "DAILY_LIMIT", "SETUP_CHECK_RECIPIENT"].includes(code))) {
+      die(e.message);
+    }
+    line(false, "Sending", e.message);
+    more(sendingFix(e, domain, opts.to));
+    finish({ status: "send_failed", error: e.data.error, code: e.data.code }, 1);
+  }
+  line(true, "Sending", `sent "${view.subject}" from ${view.from} to ${bold(view.to)}`);
+  more([`Reply to it from ${view.to} (any text). Waiting up to ${span}… (Ctrl-C to stop)`]);
+
+  const deadline = Date.now() + timeout * 1000;
+  let failures = 0;
+  while (view.status === "waiting" && Date.now() < deadline) {
+    const interval = Math.min(Math.max(Number(view.interval_ms) || 3000, 200), 30_000);
+    await sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+    try {
+      view = await api("GET", `/api/setup-check/${view.id}`, null, { soft: true });
+      failures = 0;
+    } catch (e) {
+      if (e.status && e.status < 500) die(e.message);
+      if (++failures >= 5) die(e.message);
+    }
+  }
+  if (view.status !== "replied") {
+    line(false, "Receiving", view.status === "expired"
+      ? "the check expired (30 min) before a reply reached the Worker; run it again"
+      : `no reply reached the Worker within ${span}`);
+    more([`The reply must come from ${view.to} itself: a reply from another address is ordinary mail (see cfmail inbox).`]);
+    more(receivingFix(view, s.address));
+    finish(view, 3);
+  }
+  line(true, "Receiving", `your reply reached the Worker`);
+  if (!view.reply.trusted) {
+    line(false, "Trust", `the reply didn't pass DMARC (dmarc=${view.reply.dmarc}), so mail from ${view.to} is marked untrusted`);
+    more([
+      "and can't approve a cfmail login. Reply straight from that mailbox (not through a forwarder or alias), and",
+      `make sure its domain publishes SPF/DKIM/DMARC; or trust another address you own.`,
+    ]);
+    finish(view, 1);
+  }
+  line(true, "Trust", `DMARC passed: mail from ${view.to} is trusted`);
+  if (!json) console.log("All set: sending and receiving both work.");
+  finish(view, 0);
+}
+
 // ------------------------------------------------------------ commands
 
 async function main() {
@@ -1262,6 +1373,9 @@ async function main() {
 
     case "devices":
       return devices(pos, opts);
+
+    case "setup-check":
+      return setupCheck(opts);
 
     case "mark-read":
     case "unread":

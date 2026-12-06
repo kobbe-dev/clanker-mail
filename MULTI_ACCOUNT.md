@@ -4,7 +4,7 @@ Status (2026-12-06): **implemented** as "addresses, not mailboxes". A fuller per
 
 ## What shipped
 
-- **One inbox.** With an Email Routing catch-all, every address on `FROM_ADDRESS`'s domain receives mail, all into the same inbox. Messages carry `delivered_to` (CLI: `[to ADDR]` in lists, `Via:` in `read` when the headers don't show it) when it isn't `FROM_ADDRESS`.
+- **One inbox.** With an Email Routing catch-all (apex domains only; on a subdomain, one rule per address), every address on `FROM_ADDRESS`'s domain receives mail, all into the same inbox. Messages carry `delivered_to` (CLI: `[to ADDR]` in lists, `Via:` in `read` when the headers don't show it) when it isn't `FROM_ADDRESS`.
 - **`--to ADDR`** on `inbox`, `search` and `wait` (API `to=`) keeps only mail delivered to that address; without a `+tag` it includes the address's `+tags`. `wait --to claude+site@…` is what keeps agents from taking each other's codes.
 - **`--as ADDR`** on `send`, `reply` and `forward` (API `from`) sends from any plain address on the domain; anything else gets `SENDER_NOT_ALLOWED`. So agents need a domain of their own, never one people use.
 - **Replies** go out from the address the original was delivered to (`+tag` included); reply-all leaves every address on the domain out of Cc.

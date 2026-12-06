@@ -16,6 +16,7 @@ command -v cfmail && cfmail status
 - `command not found` → the CLI isn't installed on this machine; tell the user (source: the agent-mail repo, `cli/cfmail`).
 - Exit code 2 / "not configured", or a 401 saying the token was revoked → this machine isn't logged in. Ask the user to run `cfmail login --url <their Worker URL>` themselves (in Claude Code: `! cfmail login --url ...`). It shows a code that **they** email from their own address to approve the machine. Never send that email yourself, never invent a URL, and never ask for or handle the admin token unless the user offers it.
 - Otherwise `status` prints your address, unread counts and send quota. Use that address when asked "what's your email?".
+- Mail doesn't seem to go out or arrive (a send fails with a sending-domain error, or nothing you expect ever lands)? Ask the user to run `cfmail setup-check` themselves (`! cfmail setup-check`): the Worker mails one of their trusted addresses, **they** reply, and it says which Cloudflare dashboard step to fix. Don't run it yourself, since only they can reply.
 
 ## Commands
 

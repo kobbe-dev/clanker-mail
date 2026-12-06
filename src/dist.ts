@@ -22,6 +22,26 @@ export function installScript(origin: string): string {
   return INSTALL.replaceAll("__CFMAIL_WORKER_URL__", origin);
 }
 
+/**
+ * Cloudflare dashboard deep links. `?to=/:account/...` lets the dashboard fill in the account (it asks
+ * when you have several), so the Worker needs neither its account ID nor a zone ID. These are the
+ * routes Cloudflare's own docs link to (cloudflare-docs src/content/dash-routes/core.json). Both Email
+ * Service pages are account-level: you pick the domain on the page.
+ */
+export const DASHBOARD = {
+  sending: "https://dash.cloudflare.com/?to=/:account/email-service/sending",
+  routing: "https://dash.cloudflare.com/?to=/:account/email-service/routing",
+  workers: "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
+  plans: "https://dash.cloudflare.com/?to=/:account/workers/plans",
+} as const;
+
+/** The Worker's script name, when the URL shows it (`<name>.<subdomain>.workers.dev`); custom domains don't. */
+export function workerName(hostname: string): string | null {
+  const m = hostname.toLowerCase().match(/^([a-z0-9-]+)\.[a-z0-9-]+\.workers\.dev$/);
+  // Preview/version URLs put a hex prefix in front of the name (`<prefix>-<name>`): don't guess there.
+  return m && !/^[0-9a-f]{8}-/.test(m[1]) ? m[1] : null;
+}
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
@@ -29,6 +49,9 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
  */
 export function setupPage(origin: string, checks: { label: string; ok: boolean; fix: string }[]): string {
   const ready = checks.every((c) => c.ok);
+  const name = workerName(new URL(origin).hostname);
+  const worker = name ? `<code>${esc(name)}</code> (this Worker)` : "this Worker";
+  const go = (href: string, label: string) => `<a class="go" href="${href}" target="_blank" rel="noopener">${label} ↗</a>`;
   const rows = checks
     .map(
       (c) =>
@@ -62,6 +85,7 @@ pre { background:var(--code); padding:12px 14px; border-radius:8px; overflow-x:a
 code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }
 p code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:14px; }
 a { color:inherit; }
+a.go { font-size:14px; font-weight:600; margin-left:6px; white-space:nowrap; }
 </style>
 </head>
 <body>
@@ -74,11 +98,15 @@ a { color:inherit; }
 <h2>Settings</h2>
 <ul>${rows}</ul>
 <h2>In the Cloudflare dashboard</h2>
+<p class="sub" style="margin:0 0 8px;font-size:14px">The links open the right page in your account; you pick the domain there. Use the from address's <em>exact</em> domain: for <code>claude@agent.example.com</code> that's <code>agent.example.com</code>, not <code>example.com</code>.</p>
 <ul>
-<li><span class="mark">1</span><div><b>Receiving</b><p>Your domain → <b>Email Routing</b>: enable it, then set the <b>Catch-all address</b> rule to <b>Send to a Worker</b> → this Worker, so every address on the domain gets mail (or add a rule for just your address, or set <code>addresses</code> in <code>wrangler.jsonc</code>).</p></div></li>
-<li><span class="mark">2</span><div><b>Sending</b><p><b>Email Service → Email Sending → Onboard Domain</b> for the domain of the from address. Sending to anyone other than verified addresses needs the Workers Paid plan.</p></div></li>
+<li><span class="mark">1</span><div><b>Sending</b> ${go(DASHBOARD.sending, "Email Sending")}<p><b>Onboard Domain</b> → the from address's domain, and wait until it shows as verified. A subdomain is onboarded on its own: onboarding the parent domain doesn't cover it. Sending to anyone other than verified addresses needs the ${go(DASHBOARD.plans, "Workers Paid plan")}.</p></div></li>
+<li><span class="mark">2</span><div><b>Receiving</b> ${go(DASHBOARD.routing, "Email Routing")}<p>Select the zone (your apex domain), then:</p>
+<p><b>From address on the apex</b> (<code>claude@example.com</code>): <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → ${worker}, so every address on the domain gets mail.</p>
+<p><b>On a subdomain</b> (<code>claude@agent.example.com</code>): catch-all only works on the apex. Under <b>Settings → Subdomains</b> add the subdomain, then <b>Routing Rules → Create address</b> for the from address → <b>Send to a Worker</b> → ${worker}. Each other address needs its own rule. Turn on <b>Settings → Subaddressing</b> for <code>+tag</code> addresses.</p></div></li>
+<li><span class="mark">3</span><div><b>Check both</b><p>Once the CLI is installed, run <code>cfmail setup-check</code>. The Worker mails one of your trusted addresses; reply to it, and the CLI ticks off sending, receiving and the trust check, or says which step to fix.</p></div></li>
 </ul>
-<p class="sub" style="margin-top:16px;font-size:14px">Then check with <code>cfmail status</code>, and send it a test mail. Uptime checks: <code>/health</code>.</p>
+<p class="sub" style="margin-top:16px;font-size:14px">Uptime checks: <code>/health</code>.</p>
 </main>
 </body>
 </html>

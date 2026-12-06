@@ -1,5 +1,5 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
-import { CLI, SKILL, bundleVersions, installScript, setupPage } from "./dist";
+import { CLI, DASHBOARD, SKILL, bundleVersions, installScript, setupPage } from "./dist";
 import { Db, type Mailbox } from "./mailbox";
 
 export { Mailbox } from "./mailbox";
@@ -25,7 +25,7 @@ const MAX_TEXT = 200_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
   date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
 const API_VERSION = 4;
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices"];
+const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check"];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -293,6 +293,8 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
   const trusted = auth.dmarc === "pass" && matchesList(fromAddr, parseList(env.TRUSTED_SENDERS));
   // A pairing approval is consumed here: not stored, not forwarded.
   if (trusted && (await approvePairing(env, fromAddr, parsed))) return;
+  // So is the reply to a `cfmail setup-check` test mail: it's setup traffic, not mail for the agent.
+  if (await answerSetupCheck(env, fromAddr, parsed, auth.dmarc, trusted)) return;
 
   const inReplyTo = normMsgId(parsed.inReplyTo);
   const refs = parseRefs(parsed.references);
@@ -553,7 +555,7 @@ async function buildForward(
   return { text, html, attachments, warnings };
 }
 
-async function handleSend(env: Env, body: SendBody): Promise<Response> {
+async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   let to = asList(body.to);
   let cc = asList(body.cc);
   let subject = body.subject ?? "";
@@ -738,7 +740,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
     warnings.push(`sent, but storing it failed: ${e?.message ?? e}`);
   }
 
-  return json({
+  return {
     id,
     thread_id: threadId ?? id,
     message_id: messageId,
@@ -749,7 +751,7 @@ async function handleSend(env: Env, body: SendBody): Promise<Response> {
     attachments: attachments.length,
     ...(forwardedFrom ? { forwarded_from: forwardedFrom } : {}),
     ...(warnings.length ? { warning: warnings.join("; ") } : {}),
-  });
+  };
 }
 
 // ---------------------------------------------------------------- API
@@ -885,6 +887,13 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
   }
 
   if (parts[1] === "devices") return handleDevices(req, env, who, parts[2]);
+  if (parts[1] === "setup-check") {
+    // Errors carry the dashboard links too, so the CLI can point at the page that fixes them.
+    return handleSetupCheck(req, env, who, parts[2]).catch((e) => {
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code, links: DASHBOARD }, e.status);
+      throw e;
+    });
+  }
 
   if (path === "/api/messages" && method === "GET") {
     const where: string[] = [];
@@ -963,7 +972,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
   }
 
   if (path === "/api/send" && method === "POST") {
-    return handleSend(env, (await req.json()) as SendBody);
+    return json(await sendMessage(env, (await req.json()) as SendBody));
   }
 
   if (path === "/api/messages/bulk" && method === "POST") {
@@ -1297,6 +1306,189 @@ async function purgePairings(env: Env): Promise<void> {
   await db(env).run(`DELETE FROM pairings WHERE expires_at <= ?`, new Date().toISOString());
 }
 
+// ---------------------------------------------------------------- setup check
+//
+// `cfmail setup-check` proves both dashboard steps in a minute: the Worker mails one of your trusted
+// addresses (outbound: Email Sending onboarded for FROM_ADDRESS's domain), you reply, and the reply
+// arriving here proves inbound (Email Routing sends mail to this Worker) and whether it passes the
+// trust check. It's an authenticated API call, not a button on the public setup page: a stranger
+// can't make the Worker send anything, and even a logged-in machine can only mail an address that is
+// already trusted, at most once per SETUP_CHECK_GAP_MS and SETUP_CHECK_DAILY times a day. The test mail
+// is ordinary outbound mail otherwise: ALLOWED_RECIPIENTS and the daily quota apply.
+
+const SETUP_CHECK_TTL_MS = 30 * 60_000;
+const SETUP_CHECK_GAP_MS = 2 * 60_000;
+const SETUP_CHECK_DAILY = 10;
+// The reply keeps the code in its subject ("Re: agent-mail setup check ABCD-EFGH"); In-Reply-To also counts.
+const CHECK_SUBJECT = /setup check ([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\b/i;
+
+/**
+ * Who gets the test mail: `requested`, or by default the address that approved this machine, else the
+ * first full address in TRUSTED_SENDERS. Either way it must be a full TRUSTED_SENDERS address or the
+ * (still trusted) address that approved this machine, and never on our own domain (that would only mail
+ * ourselves).
+ */
+async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): Promise<string> {
+  const trusted = parseList(env.TRUSTED_SENDERS);
+  const exact = trusted.filter((e) => !e.startsWith("@"));
+  const ownDomain = "@" + setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+  let approvedBy: string | null = null;
+  if (who.kind === "device") {
+    const d = await db(env).first<{ approved_by: string }>(`SELECT approved_by FROM devices WHERE id = ?`, who.id);
+    if (d?.approved_by.includes("@")) approvedBy = d.approved_by.toLowerCase();
+  }
+  const ok = (a: string | null): a is string =>
+    !!a && !a.endsWith(ownDomain) && (exact.includes(a) || (a === approvedBy && matchesList(a, trusted)));
+  if (requested !== undefined && requested !== null && requested !== "") {
+    const a = String(requested).trim().toLowerCase();
+    if (ok(a)) return a;
+    throw new HttpError(
+      400,
+      "the test mail only goes to one of your own addresses: a full address listed in TRUSTED_SENDERS, or the address that approved this machine",
+      "SETUP_CHECK_RECIPIENT",
+    );
+  }
+  const pick = [approvedBy, ...exact].find(ok);
+  if (pick) return pick;
+  throw new HttpError(
+    409,
+    "no address to send the test mail to: add your own full address to TRUSTED_SENDERS (a @domain entry alone doesn't name one)",
+    "SETUP_CHECK_RECIPIENT",
+  );
+}
+
+function setupCheckView(env: Env, r: Row): Row {
+  const now = new Date().toISOString();
+  return {
+    id: r.id,
+    to: r.to_addr,
+    from: setting(env.FROM_ADDRESS),
+    status: r.replied_at ? "replied" : r.expires_at <= now ? "expired" : "waiting",
+    created_at: r.created_at,
+    expires_at: r.expires_at,
+    ...(r.sent_id ? { sent_id: r.sent_id } : {}),
+    ...(r.replied_at
+      ? { replied_at: r.replied_at, reply: { dmarc: r.reply_dmarc, trusted: !!r.reply_trusted } }
+      : {}),
+    interval_ms: PAIR_POLL_MS,
+    links: DASHBOARD,
+  };
+}
+
+/** POST /api/setup-check {to?}: send the test mail. GET /api/setup-check/:id: has the reply arrived? */
+async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string | undefined): Promise<Response> {
+  if (req.method === "GET" && id) {
+    const r = await db(env).first<Row>(`SELECT * FROM setup_checks WHERE id = ?`, id);
+    if (!r) throw new HttpError(404, `no setup check ${id}`);
+    return json(setupCheckView(env, r));
+  }
+  if (req.method !== "POST" || id) throw new HttpError(404, `no route ${req.method} ${new URL(req.url).pathname}`);
+  if (!setting(env.FROM_ADDRESS).includes("@")) throw new HttpError(409, "FROM_ADDRESS is not set on the Worker", "NOT_CONFIGURED");
+  const body = await jsonObject(req);
+  const to = await setupCheckRecipient(env, who, body.to);
+
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const checkId = newId();
+  let code = "";
+  let inserted = 0;
+  for (let attempt = 0; attempt < 5 && !code; attempt++) {
+    const draw = pairingCode();
+    try {
+      // Rate limit and insert are one statement, so concurrent requests can't all slip through.
+      const ins = await db(env).all(
+        `INSERT INTO setup_checks (id, code, to_addr, requested_by, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM setup_checks WHERE created_at > ?)
+           AND (SELECT COUNT(*) FROM setup_checks WHERE created_at > ?) < ?
+         RETURNING id`,
+        checkId, draw, to, who.kind === "device" ? who.id : "admin-token", nowIso,
+        new Date(now + SETUP_CHECK_TTL_MS).toISOString(),
+        new Date(now - SETUP_CHECK_GAP_MS).toISOString(),
+        new Date(now - 86_400_000).toISOString(), SETUP_CHECK_DAILY,
+      );
+      inserted = ins.length;
+      code = draw;
+    } catch (e: any) {
+      if (/UNIQUE/i.test(String(e?.message))) continue; // code collision: draw another
+      throw e;
+    }
+  }
+  if (!code) throw new HttpError(503, "could not allocate a check code; try again");
+  if (!inserted) {
+    const r = await db(env).first<{ t: string | null; day: number | null }>(
+      `SELECT MAX(created_at) AS t, SUM(created_at > ?) AS day FROM setup_checks`,
+      new Date(now - 86_400_000).toISOString(),
+    );
+    const wait = r?.t ? Math.ceil((Date.parse(r.t) + SETUP_CHECK_GAP_MS - now) / 1000) : 0;
+    throw new HttpError(
+      429,
+      (r?.day ?? 0) >= SETUP_CHECK_DAILY
+        ? `at most ${SETUP_CHECK_DAILY} test mails a day; try again tomorrow`
+        : `a test mail went out less than ${SETUP_CHECK_GAP_MS / 60_000} minutes ago; try again in ${Math.max(wait, 1)}s`,
+      "SETUP_CHECK_BUSY",
+    );
+  }
+
+  const device = who.kind === "device" ? ` on "${who.name}"` : "";
+  let sent: Row;
+  try {
+    sent = await sendMessage(env, {
+      to,
+      subject: `agent-mail setup check ${showCode(code)}`,
+      text:
+        `This is a test from your agent-mail Worker, started with \`cfmail setup-check\`${device}.\n\n` +
+        `Reply to this email (any text will do) to confirm that mail reaches the Worker. The reply is used ` +
+        `only for this check: it isn't put in the agent's inbox.\n\n` +
+        `If you didn't start this, you can ignore it.`,
+    });
+  } catch (e) {
+    // Nothing went out: free the slot so a retry right after fixing the dashboard isn't rate-limited.
+    await db(env).run(`DELETE FROM setup_checks WHERE id = ?`, checkId).catch(() => {});
+    throw e;
+  }
+  // The mail is out: from here on never report failure, or the CLI would blame sending.
+  const fallback = { id: checkId, to_addr: to, created_at: nowIso, expires_at: new Date(now + SETUP_CHECK_TTL_MS).toISOString(), sent_id: sent.id };
+  let r: Row = fallback;
+  try {
+    await db(env).run(`UPDATE setup_checks SET sent_id = ?, message_id = ? WHERE id = ?`, sent.id, sent.message_id ?? null, checkId);
+    r = (await db(env).first<Row>(`SELECT * FROM setup_checks WHERE id = ?`, checkId)) ?? fallback;
+  } catch (e) {
+    console.error("setup check bookkeeping failed after sending", e); // the subject code still matches the reply
+  }
+  return json({ ...setupCheckView(env, r), subject: sent.subject }, 201);
+}
+
+/**
+ * Called for inbound mail from a trusted address (DMARC or not, so a failing DMARC shows up in the check).
+ * Records the reply to a pending setup check and returns true: the reply is consumed.
+ */
+async function answerSetupCheck(env: Env, fromAddr: string, parsed: Email, dmarc: string, trusted: boolean): Promise<boolean> {
+  if (!matchesList(fromAddr, parseList(env.TRUSTED_SENDERS))) return false;
+  const m = (parsed.subject ?? "").match(CHECK_SUBJECT);
+  // In-Reply-To alone counts only for mail that passed the trust check; anything else must carry the code.
+  const inReplyTo = trusted ? normMsgId(parsed.inReplyTo) : null;
+  if (!m && !inReplyTo) return false;
+  const nowIso = new Date().toISOString();
+  try {
+    const r = await db(env).all(
+      `UPDATE setup_checks SET replied_at = ?, reply_dmarc = ?, reply_trusted = ?
+       WHERE to_addr = ? AND replied_at IS NULL AND expires_at > ? AND (code = ? OR message_id = ?)
+       RETURNING id`,
+      nowIso, dmarc || "none", trusted ? 1 : 0, fromAddr, nowIso, m ? (m[1] + m[2]).toUpperCase() : null, inReplyTo,
+    );
+    return r.length > 0;
+  } catch (e) {
+    console.error("setup check lookup failed", e);
+    return false;
+  }
+}
+
+async function purgeSetupChecks(env: Env): Promise<void> {
+  // Kept two days: the daily cap counts the last 24h.
+  await db(env).run(`DELETE FROM setup_checks WHERE created_at < ?`, new Date(Date.now() - 2 * 86_400_000).toISOString());
+}
+
 /** /api/devices: list, add with the admin token, revoke (any device, or "self"). */
 async function handleDevices(req: Request, env: Env, who: Caller, sub: string | undefined): Promise<Response> {
   const method = req.method;
@@ -1362,16 +1554,17 @@ async function handlePublic(req: Request, env: Env): Promise<Response> {
       return text("ok\n", "text/plain");
     case "/": {
       // Settings checks only: nothing about mail, and no database reads for unauthenticated visitors.
+      const secrets = `<a href="${DASHBOARD.workers}" target="_blank" rel="noopener">Workers &amp; Pages ↗</a> → this Worker → <b>Settings → Variables and Secrets</b>`;
       const page = setupPage(url.origin, [
         {
           label: "A way to log in",
           ok: pairingAvailable(env) || tokenUsable(env),
-          fix: "<code>cfmail login</code> pairs a machine when you email the agent's <code>FROM_ADDRESS</code> a code from one of your <code>TRUSTED_SENDERS</code>, so set both (<code>TRUSTED_SENDERS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>.",
+          fix: `<code>cfmail login</code> pairs a machine when you email the agent's <code>FROM_ADDRESS</code> a code from one of your <code>TRUSTED_SENDERS</code>, so set both (<code>TRUSTED_SENDERS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>cfmail login --token</code>. Secrets: ${secrets}.`,
         },
         {
           label: "From address",
           ok: setting(env.FROM_ADDRESS).includes("@") && !/@(agent\.)?example\.com$/i.test(setting(env.FROM_ADDRESS)),
-          fix: "Set the <code>FROM_ADDRESS</code> secret, for example <code>claude@agent.yourdomain.com</code>.",
+          fix: `Set the <code>FROM_ADDRESS</code> secret, for example <code>claude@agent.yourdomain.com</code>: ${secrets}.`,
         },
       ]);
       return text(page, "text/html");
@@ -1420,5 +1613,6 @@ export default {
       ),
     );
     ctx.waitUntil(purgePairings(env).catch((e) => console.error("pairing cleanup failed", e)));
+    ctx.waitUntil(purgeSetupChecks(env).catch((e) => console.error("setup check cleanup failed", e)));
   },
 } satisfies ExportedHandler<Env>;

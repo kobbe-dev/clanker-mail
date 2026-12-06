@@ -911,3 +911,95 @@ test("not configured points at cfmail login", () =>
     assert.equal(code, 2);
     assert.match(err, /run `cfmail login --url/);
   }));
+
+// ------------------------------------------------------------ setup-check
+
+const LINKS = {
+  sending: "https://dash.cloudflare.com/?to=/:account/email-service/sending",
+  routing: "https://dash.cloudflare.com/?to=/:account/email-service/routing",
+  workers: "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
+  plans: "https://dash.cloudflare.com/?to=/:account/workers/plans",
+};
+const CHECK = {
+  id: "chk2345678", to: "boss@corp.example", from: SELF, subject: "agent-mail setup check K7QF-2M9X",
+  status: "waiting", interval_ms: 20, links: LINKS,
+};
+const STATUS_OK = [200, { address: SELF, api_version: 4, features: ["devices", "setup-check"] }];
+
+async function setupCheckRun(routes, args = []) {
+  let result;
+  await withAuthWorker({ "GET /api/status": STATUS_OK, ...routes }, async ({ w, go }) => {
+    result = { ...(await go(["setup-check", ...args], { env: { CFMAIL_URL: w.url, CFMAIL_TOKEN: "cfm_tok" } })), reqs: w.reqs };
+  });
+  return result;
+}
+
+test("setup-check: sends, waits for the reply, and ticks off every step", async () => {
+  const { out, err, code, reqs } = await setupCheckRun({
+    "POST /api/setup-check": [201, CHECK],
+    "GET /api/setup-check/chk2345678": (r, all) =>
+      all.filter((x) => x.path === r.path).length < 3
+        ? [200, CHECK]
+        : [200, { ...CHECK, status: "replied", reply: { dmarc: "pass", trusted: true } }],
+  }, ["--to", "boss@corp.example"]);
+  assert.equal(code, 0, err);
+  assert.deepEqual(reqs.find((r) => r.method === "POST").body, { to: "boss@corp.example" });
+  assert.match(out, /✓ Sending +sent "agent-mail setup check K7QF-2M9X" from claude@agent\.example\.com to boss@corp\.example/);
+  assert.match(out, /✓ Receiving your reply reached the Worker/);
+  assert.match(out, /✓ Trust +DMARC passed/);
+  assert.match(out, /All set/);
+});
+
+test("setup-check: a sending-domain error points at onboarding the exact domain", async () => {
+  const { out, code } = await setupCheckRun({
+    "POST /api/setup-check": [502, { error: "send failed: domain not onboarded", code: "E_SENDER_DOMAIN_NOT_AVAILABLE", links: LINKS }],
+  });
+  assert.equal(code, 1);
+  assert.match(out, /✗ Sending +send failed: domain not onboarded \[E_SENDER_DOMAIN_NOT_AVAILABLE\]/);
+  assert.match(out, /Email Sending isn't ready for agent\.example\.com/);
+  assert.ok(out.includes(LINKS.sending));
+});
+
+test("setup-check: no reply in time exits 3 and points at the routing rule", async () => {
+  const { out, code } = await setupCheckRun({
+    "POST /api/setup-check": [201, CHECK],
+    "GET /api/setup-check/chk2345678": [200, CHECK],
+  }, ["--timeout", "0"]);
+  assert.equal(code, 3);
+  assert.match(out, /✗ Receiving no reply reached the Worker/);
+  assert.ok(out.includes(LINKS.routing));
+  assert.match(out, /If it's a subdomain, catch-all doesn't apply there/);
+});
+
+test("setup-check: a reply that failed DMARC is called out, with --json for scripts", async () => {
+  const replied = { ...CHECK, status: "replied", reply: { dmarc: "fail", trusted: false } };
+  const human = await setupCheckRun({ "POST /api/setup-check": [201, replied] });
+  assert.equal(human.code, 1);
+  assert.match(human.out, /✗ Trust +the reply didn't pass DMARC \(dmarc=fail\)/);
+  const json = await setupCheckRun({ "POST /api/setup-check": [201, replied] }, ["--json"]);
+  assert.equal(json.code, 1);
+  assert.equal(JSON.parse(json.out).reply.trusted, false);
+});
+
+test("setup-check: busy or a server error isn't blamed on sending", async () => {
+  const busy = await setupCheckRun({
+    "POST /api/setup-check": [429, { error: "a test mail went out less than 2 minutes ago; try again in 80s", code: "SETUP_CHECK_BUSY", links: LINKS }],
+  });
+  assert.equal(busy.code, 1);
+  assert.doesNotMatch(busy.out, /Sending/);
+  assert.match(busy.err, /try again in 80s \[SETUP_CHECK_BUSY\]/);
+});
+
+test("setup-check: an expired check says so, and that the reply must come from that address", async () => {
+  const { out, code } = await setupCheckRun({ "POST /api/setup-check": [201, { ...CHECK, status: "expired" }] }, ["--timeout", "90"]);
+  assert.equal(code, 3);
+  assert.match(out, /Waiting up to 90s/);
+  assert.match(out, /the check expired \(30 min\)/);
+  assert.match(out, /must come from boss@corp\.example itself/);
+});
+
+test("setup-check needs a Worker that has it", async () => {
+  const { err, code } = await setupCheckRun({ "GET /api/status": [200, { address: SELF, api_version: 4, features: ["devices"] }] });
+  assert.equal(code, 1);
+  assert.match(err, /too old for setup-check; redeploy/);
+});

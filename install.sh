@@ -76,3 +76,5 @@ else
 fi
 
 "$bin_dir/cfmail" status 2>/dev/null || true
+echo
+echo "To check that sending and receiving both work, run: cfmail setup-check"
