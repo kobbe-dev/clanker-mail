@@ -21,63 +21,39 @@ const HELP = `cfmail — Claude's email inbox
 
 Reading
   cfmail status                          Address, unread counts, send quota
-  cfmail inbox [-n N] [--unread] [--trusted] [--from X] [--to ADDR] [--before ID]
-               [--archived | --trash | --all]
-                                         List inbox (--all: inbox + archived + sent)
-  cfmail sent [-n N] [--before ID]       List sent mail
-  cfmail search [QUERY] [--from X] [--to ADDR] [--unread] [-n N] [--before ID]
-                                         Search subject/from/to/body, all folders
-  cfmail read <id> [--peek] [--links] [--max-chars N] [--html] [--raw]
-                                         Show a message (marks read unless --peek).
-                                         --links: only the URLs. --max-chars: cut the body.
-  cfmail read <id> --save [PATH] [--save-attachments]
-                                         Save to disk for a person to open; prints a "saved <path>"
-                                         line per file, not the message. PATH ending in .eml/.html/
-                                         .txt/.json picks the format; a directory (default ~/Downloads,
-                                         else $TMPDIR/cfmail; never the working directory) gets
-                                         <date>-<subject>-<id>.eml (.html/.txt for sent mail).
-                                         Attachments go in <that name>-attachments/. Never marks read.
+  cfmail inbox [-n N] [--unread] [--from X] [--to ADDR] [--in archive|trash|sent|all] [--before ID]
+  cfmail search WORDS [--from X] [--to ADDR] [--unread] [-n N] [--before ID]
+                                         Every word must appear in subject, from, to or body;
+                                         "quote a phrase". Searches all folders.
+  cfmail read <id> [--peek] [--links] [--max-chars N]
+                                         Marks read unless --peek. --links: only the URLs.
+  cfmail read <id> --save [DIR/]         Save as a file for a person to open (default ~/Downloads)
   cfmail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
-  cfmail attachment <id> <n> [-o path]   Save attachment n (0-based)
-  cfmail wait [--from X] [--to ADDR] [--subject S] [--since 2m] [--timeout 300] [--links] [--max-chars N]
-                                         Block until an unread matching message arrives (looking
-                                         back --since, so one that already landed counts)
+  cfmail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
+                                         (default ~/Downloads). A new folder with a dot needs the /.
+  cfmail wait [--from X] [--to ADDR] [--subject S] [--timeout 300] [--links] [--max-chars N]
+                                         Block until matching unread mail arrives (or arrived in the last 2 min)
 
 Writing
   cfmail send --to a@x[,b@y] --subject S [--cc c@z] [--attach FILE]... [--as ADDR] [BODY...]
-  cfmail reply <id> [--all] [--attach FILE]... [--as ADDR] [BODY...]
-  cfmail forward <id> --to a@x [--no-attachments] [--as ADDR] [BODY...]   BODY: a note above it
+  cfmail reply <id> [--all] [--attach FILE]... [BODY...]
+  cfmail forward <id> --to a@x [BODY...]   BODY: a note above it
+
+Organizing
+  cfmail archive | delete | restore <id>...
+                                         delete moves to trash (30 days); restore puts mail back in the inbox
 
 Setup
-  cfmail login [--url URL] [--name NAME]  Give this machine its own token: you approve it by emailing
-                                         a code from one of your trusted addresses. Writes the config.
-  cfmail login --token[=T] | --token-stdin
-                                         Same, using the Worker's admin token (API_TOKEN) instead of
-                                         email; --token alone asks for it without echoing
-  cfmail logout                          Revoke this machine's token and remove it from the config
-  cfmail devices                         List paired machines (* = this one)
-  cfmail devices revoke <id>...          Cut one off; the others keep working
-  cfmail setup-check [--to ADDR] [--timeout 600]
-                                         Prove sending and receiving: the Worker mails one of your
-                                         trusted addresses, you reply, and it checks the reply arrived
-                                         and passed DMARC. Says which dashboard step to fix if not.
+  cfmail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
+  cfmail login --token[=T] | --token-stdin   Same, with the Worker's admin token (API_TOKEN)
+  cfmail logout                          Revoke this machine's token
+  cfmail devices [revoke <id>...]        List or cut off logged-in machines
+  cfmail setup-check [--to ADDR]         Check sending and receiving end to end (you reply to a test mail)
 
-Organizing (each takes one or more ids, or --from X to act on matching inbox mail)
-  cfmail mark-read | unread | archive | unarchive | delete | restore <id>...
-                                         delete moves to trash (restorable for 30 days)
-
-Addresses: every address on the Worker's domain receives mail into this one inbox. Lists show
-"[to ADDR]" for mail not sent to the main address. --to ADDR keeps only mail delivered to that
-address of ours (without a +tag it includes its +tags), e.g. sign up as claude+site@… then
-wait --to it. To find mail you sent to someone, search for their address instead.
---as ADDR sends from another address on the domain; replies use the address the mail came to.
-
-BODY is the remaining arguments (put -- before them if a word starts with -), --body "text",
---body-file path, or stdin via --body - (stdin is never read implicitly).
---html-file path adds an HTML part. -n defaults to 20; when a list is full it prints how to page.
---json: compact JSON (untrusted messages carry "_trust":"untrusted"); --json-full: raw server JSON.
-Config: written by cfmail login (~/.config/cfmail/config.json), or CFMAIL_URL/CFMAIL_TOKEN env vars.
-Updates: cfmail and the skill follow the deployed Worker automatically (CFMAIL_NO_UPDATE=1 turns it off).
+Every address on the Worker's domain lands in this inbox; --to ADDR filters by it (including +tags),
+--as ADDR sends from it. Replies go out from the address the mail came to.
+BODY: trailing arguments (put -- before them if a word starts with -), --body "text", --body-file
+path, or stdin via --body -. --html-file path adds an HTML part. --json prints compact JSON.
 `;
 
 // ------------------------------------------------------------ args
@@ -87,12 +63,11 @@ function parseArgs(argv) {
   const opts = {};
   const short = { n: "limit", o: "out", h: "help" };
   const bool = new Set([
-    "unread", "trusted", "all", "peek", "html", "raw", "json", "json_full", "help",
-    "archived", "trash", "links", "full", "no_attachments", "save_attachments", "token_stdin",
+    "unread", "all", "peek", "html", "raw", "json", "json_full", "help", "links", "full", "token_stdin",
   ]);
   const valued = new Set([
-    "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "since", "from",
-    "before", "max_chars", "attach", "as", "url", "name",
+    "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
+    "before", "max_chars", "attach", "as", "url", "name", "in",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
@@ -521,7 +496,7 @@ function showMessage(m, opts) {
 
 // ------------------------------------------------------------ saving to disk
 
-const SAVE_FORMATS = { eml: "message/rfc822", html: "text/html", txt: "text/plain", json: "application/json" };
+const SAVE_FORMATS = { eml: "message/rfc822", html: "text/html", txt: "text/plain" };
 
 function slug(s) {
   const out = (s ?? "")
@@ -555,12 +530,12 @@ function safeFileName(name, fallback) {
   return base && !base.startsWith(".") ? base : fallback;
 }
 
-/** name, or name with " (2)", " (3)"… before the extension if an earlier file in this run took it. */
-function uniqueName(name, taken) {
+/** name, or name with " (2)", " (3)"… before the extension if a file in dir, or an earlier one in this run, took it. */
+function uniqueName(dir, name, taken) {
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   let out = name;
-  for (let i = 2; taken.has(out.toLowerCase()); i++) out = `${stem} (${i})${ext}`;
+  for (let i = 2; taken.has(out.toLowerCase()) || fs.existsSync(path.join(dir, out)); i++) out = `${stem} (${i})${ext}`;
   taken.add(out.toLowerCase());
   return out;
 }
@@ -605,7 +580,6 @@ async function renderSaved(m, fmt, { soft = false } = {}) {
       .catch((e) => (e.status === 404 ? null : die(e.message)));
     return res && Buffer.from(await res.arrayBuffer());
   }
-  if (fmt === "json") return JSON.stringify(fullMsg(m), null, 2) + "\n";
   const body = cleanBody(clean(m.text_body, { multiline: true }));
   if (fmt === "txt") return `${headerLines(m).map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${body}\n`;
   if (m.has_html) {
@@ -618,6 +592,12 @@ async function renderSaved(m, fmt, { soft = false } = {}) {
     `<p style="font:14px sans-serif">${head}</p>\n<pre style="white-space:pre-wrap;font:14px sans-serif">${escapeHtml(body)}</pre>\n`;
 }
 
+/** Clearly a folder: ends in a slash, or exists as one. */
+const isFolderArg = (p) => /[\/\\]$/.test(p) || (fs.existsSync(p) && fs.statSync(p).isDirectory());
+
+/** A folder argument that looks like a file name instead (has an extension). End it with / to mean a folder. */
+const looksLikeFile = (p) => !isFolderArg(p) && !!path.extname(p);
+
 /**
  * Where a bare --save writes: ~/Downloads, or a cfmail folder in the temp dir. Never the working directory,
  * which for an agent is usually a project whose tools would pick up a sender's file (conftest.py, CLAUDE.md).
@@ -627,69 +607,75 @@ function defaultSaveDir() {
   return fs.existsSync(downloads) && fs.statSync(downloads).isDirectory() ? downloads : path.join(os.tmpdir(), "cfmail");
 }
 
-/**
- * read --save [PATH] [--save-attachments]: write files, print one "saved <absolute path> (type, size)" line
- * per file. Never marks read. Attachments go in their own <message file>-attachments/ folder, so a sender's
- * file name can't land among the user's files or replace one (an .npmrc beside a package.json).
- */
-async function saveMessage(id, opts) {
-  const m = await api("GET", `/api/messages/${id}?peek=1`);
-  const given = opts.save === true || opts.save === undefined ? null : String(opts.save);
-  const target = path.resolve(given ?? defaultSaveDir());
-  // An existing directory, a path ending in a slash, or one with no extension is a directory (made if
-  // missing); anything else is the file, and its extension is the format.
-  const isDir = !given || /[\/\\]$/.test(given) || !path.extname(target) ||
-    (fs.existsSync(target) && fs.statSync(target).isDirectory());
-  let file, fmt, data;
-  if (!isDir) {
-    fmt = path.extname(target).slice(1).toLowerCase();
-    if (!SAVE_FORMATS[fmt]) die(`can't tell a format from '${given}': end it in .eml, .html, .txt or .json, or give a directory`);
-    file = target;
-    data = await renderSaved(m, fmt);
-  } else {
-    fmt = m.direction === "in" ? "eml" : m.has_html ? "html" : "txt";
-    data = await renderSaved(m, fmt, { soft: true });
-    // If the stored .eml is missing, the text is still worth saving.
-    if (data === null) data = await renderSaved(m, (fmt = "txt"));
-    const day = (m.date ?? m.created_at ?? "").slice(0, 10);
-    file = path.join(target, [day, slug(m.subject) || "no-subject", m.id].filter(Boolean).join("-") + `.${fmt}`);
-  }
-  const atts = [];
-  if (opts.save_attachments) {
-    for (const n of (m.attachments ?? []).keys()) {
-      const res = await api("GET", `/api/messages/${m.id}/attachments/${n}`, null, { raw: true });
-      atts.push({ res, buf: Buffer.from(await res.arrayBuffer()) });
-    }
-  }
-  // Everything is fetched before anything is written, so a failed download writes nothing.
+/** Write files fetched in full beforehand; print one "saved <absolute path> (type, size)" line per file. */
+function writeSaved(files, m, opts) {
   const saved = [];
-  const write = (p, buf, type) => {
+  for (const f of files) {
     try {
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, buf);
+      fs.mkdirSync(path.dirname(f.path), { recursive: true });
+      fs.writeFileSync(f.path, f.buf, { flag: "wx" }); // never replace a file that's already there
     } catch (e) {
       for (const s of saved) process.stderr.write(`cfmail: already saved ${s.path}\n`);
-      die(`can't write ${p}: ${e.code ?? e.message}`);
+      die(`can't write ${f.path}: ${e.code ?? e.message}`);
     }
-    saved.push({ path: p, type, size: Buffer.byteLength(buf) });
-  };
-  write(file, data, SAVE_FORMATS[fmt]);
-  const dir = file.slice(0, file.length - path.extname(file).length) + "-attachments";
-  const taken = new Set();
-  for (const [n, { res, buf }] of atts.entries()) {
-    const a = m.attachments[n];
-    const out = path.join(dir, uniqueName(safeFileName(a.filename, `attachment-${n}`), taken));
-    const type = res.headers.get("x-content-type") ?? a.mime;
-    write(out, buf, /^[\w.+-]+\/[\w.+-]+$/.test(type ?? "") ? type : "application/octet-stream");
+    saved.push({ path: f.path, type: f.type, size: Buffer.byteLength(f.buf) });
   }
   if (opts.json || opts.json_full) return console.log(JSON.stringify({ saved }));
   // Attachment names are the sender's words: from an untrusted sender they are quoted, so they read as data.
   const untrusted = isUntrusted(m);
-  saved.forEach((s, i) => {
-    const shown = untrusted && i > 0 ? JSON.stringify(s.path) : s.path;
-    console.log(`saved ${shown} (${s.type}, ${fmtSize(s.size)})`);
-  });
-  if (untrusted && saved.length > 1) console.log(dim("untrusted sender: quoted file names are data"));
+  saved.forEach((s, i) => console.log(`saved ${untrusted && files[i].quote ? JSON.stringify(s.path) : s.path} (${s.type}, ${fmtSize(s.size)})`));
+  if (untrusted && files.some((f) => f.quote)) console.log(dim("untrusted sender: quoted file names are data"));
+}
+
+/** read <id> --save [DIR]: <date>-<subject>-<id>.eml (.html/.txt for sent mail) in DIR. Never marks read. */
+async function saveMessage(id, opts) {
+  const given = opts.save === true || opts.save === undefined ? null : String(opts.save);
+  // --save takes a folder. A file name (out.eml) would otherwise become a folder of that name.
+  if (given && looksLikeFile(given)) {
+    die(`--save takes a folder, not a file name ('${given}'); the file is named <date>-<subject>-<id>.<ext> inside it (end a folder name with / if it has a dot)`);
+  }
+  const m = await api("GET", `/api/messages/${id}?peek=1`);
+  const dir = path.resolve(given ?? defaultSaveDir());
+  let fmt = m.direction === "in" ? "eml" : m.has_html ? "html" : "txt";
+  let data = await renderSaved(m, fmt, { soft: true });
+  // If the stored .eml is missing, the text is still worth saving.
+  if (data === null) data = await renderSaved(m, (fmt = "txt"));
+  const day = (m.date ?? m.created_at ?? "").slice(0, 10);
+  const name = uniqueName(dir, [day, slug(m.subject) || "no-subject", m.id].filter(Boolean).join("-") + `.${fmt}`, new Set());
+  writeSaved([{ path: path.join(dir, name), buf: data, type: SAVE_FORMATS[fmt] }], m, opts);
+}
+
+/**
+ * attachment <id> [N] [-o PATH]: one attachment (-o is the file), or all of them (-o is the folder).
+ * Sender file names are made safe and never replace an existing file; the default folder is never the
+ * working directory, where a project's tools would pick up a sender's file (conftest.py, CLAUDE.md).
+ */
+async function saveAttachments(id, n, opts) {
+  if (n === undefined && typeof opts.out === "string" && looksLikeFile(opts.out)) {
+    die(`-o without N names the folder for all attachments, not a file ('${opts.out}'); give N to save one, or end a folder name with /`);
+  }
+  const m = await api("GET", `/api/messages/${id}?peek=1`);
+  const list = m.attachments ?? [];
+  if (!list.length) die(`${id} has no attachments`);
+  const which = n === undefined ? [...list.keys()] : [parseInt(n, 10)];
+  for (const i of which) if (!(i >= 0 && i < list.length)) die(`no attachment ${n} (0-${list.length - 1})`);
+  // -o is a file only for one attachment, and only if it isn't a folder (existing, or ending in a slash).
+  const outIsDir = typeof opts.out === "string" && isFolderArg(opts.out);
+  const single = n !== undefined && typeof opts.out === "string" && !outIsDir;
+  const dir = path.resolve(single ? path.dirname(opts.out) : typeof opts.out === "string" ? opts.out : defaultSaveDir());
+  const taken = new Set();
+  const files = [];
+  for (const i of which) {
+    const res = await api("GET", `/api/messages/${m.id}/attachments/${i}`, null, { raw: true });
+    const type = res.headers.get("x-content-type") ?? list[i].mime;
+    files.push({
+      path: single ? path.resolve(opts.out) : path.join(dir, uniqueName(dir, safeFileName(list[i].filename, `attachment-${i}`), taken)),
+      buf: Buffer.from(await res.arrayBuffer()),
+      type: /^[\w.+-]+\/[\w.+-]+$/.test(type ?? "") ? type : "application/octet-stream",
+      quote: !single,
+    });
+  }
+  writeSaved(files, m, opts);
 }
 
 // ------------------------------------------------------------ bodies, attachments
@@ -749,7 +735,16 @@ function sentLine(r, extra = "") {
 async function doSend(body, opts, extra) {
   if (body.attachments) await requireFeature("attachments", "--attach");
   if (body.from) await requireFeature("addresses", "--as");
-  const r = await api("POST", "/api/send", body);
+  let r;
+  if (body.forward_id) {
+    // Attachments the Worker can't forward (too large, a blocked type): forward without them, and say so.
+    r = await api("POST", "/api/send", body, { soft: true }).catch(async (e) => {
+      if (!/include_attachments=false/.test(e.data?.error ?? "")) die(e.message);
+      const r2 = await api("POST", "/api/send", { ...body, include_attachments: false });
+      const note = `forwarded without the original attachments (${e.data.error.replace(/;? ?retry with include_attachments=false/, "")})`;
+      return { ...r2, attachments_dropped: true, warning: r2.warning ? `${r2.warning}; ${note}` : note };
+    });
+  } else r = await api("POST", "/api/send", body);
   if (r.warning) process.stderr.write(`cfmail: warning: ${r.warning}\n`);
   if (opts.json || opts.json_full) return console.log(JSON.stringify(r));
   console.log(sentLine(r, extra?.(r) ?? ""));
@@ -757,12 +752,8 @@ async function doSend(body, opts, extra) {
 
 // ------------------------------------------------------------ listing helpers
 
-/** "--since": an ISO time, or a duration back from server time ("90s", "5m", "1h"). */
-async function sinceCutoff(v) {
-  if (/^\d{4}-\d\d-\d\d/.test(v)) return isoArg(v, "--since");
-  const m = String(v).match(/^(\d+)\s*([smhd]?)$/);
-  if (!m) die(`bad --since '${v}' (use 90s, 5m, 1h, 2d or an ISO time)`);
-  const ms = parseInt(m[1], 10) * { "": 1000, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
+/** The time `ms` before now, on the server's clock. */
+async function serverTimeAgo(ms) {
   const res = await api("GET", "/api/status", null, { raw: true });
   statusCache ??= await res.json().catch(() => undefined); // saves hasFeature a request
   const serverNow = Date.parse(res.headers.get("date") ?? "") || Date.now();
@@ -802,12 +793,12 @@ function qs(params) {
  * List messages. `from` is sent to the server (new workers filter on it) and also applied here,
  * so results are right on old workers too (there it filters after -n: may return fewer).
  */
-async function listMessages({ folder, q, from, to, unread, trusted, limit, before, subject, since, wait_ms, soft }) {
+async function listMessages({ folder, q, from, to, unread, limit, before, subject, since, wait_ms, soft }) {
   const fromLc = from && String(from).toLowerCase();
   // Old workers would ignore to= and list everything.
   if (to) await requireFeature("addresses", "--to");
   const params = {
-    folder, unread, trusted, limit, subject, since, from: fromLc, to, wait_ms,
+    folder, unread, limit, subject, since, from: fromLc, to, wait_ms,
     // Old workers ignore from=; q narrows by sender there (q also matches from_addr). A Worker that
     // takes wait_ms filters on from= itself, and q would make every held query scan bodies.
     q: q ?? (wait_ms ? undefined : fromLc),
@@ -838,37 +829,15 @@ function moreHint(cmd, last, full) {
 // ------------------------------------------------------------ state changes
 
 const ACTIONS = {
-  "mark-read": { set: { is_read: true }, verb: "marked read" },
-  unread: { set: { is_read: false }, verb: "marked unread" },
   archive: { set: { archived: true }, verb: "archived" },
-  unarchive: { set: { archived: false }, verb: "unarchived" },
   delete: { set: { deleted: true }, verb: "moved to trash", feature: "trash" },
-  restore: { set: { deleted: false }, verb: "restored", feature: "trash" },
+  restore: { set: { deleted: false, archived: false }, verb: "restored to the inbox", feature: "trash" },
 };
 
-/** Ids of all messages from `from` in a folder, newest first, capped at 1000. */
-async function idsFrom(from, folder) {
-  const ids = [];
-  let before;
-  while (ids.length < 1000) {
-    const { msgs, full, last } = await listMessages({ folder, from, limit: 200, before });
-    ids.push(...msgs.map((m) => m.id));
-    if (!full || !last) break;
-    before = last;
-  }
-  return ids.slice(0, 1000);
-}
-
-async function changeState(cmd, pos, opts) {
+async function changeState(cmd, ids, opts) {
   const action = ACTIONS[cmd];
   if (action.feature) await requireFeature(action.feature, cmd);
-  let ids = pos;
-  if (opts.from) {
-    if (ids.length) die("give ids or --from, not both");
-    ids = await idsFrom(opts.from, cmd === "restore" ? "trash" : cmd === "unarchive" ? "archived" : "inbox");
-    if (!ids.length) return console.log(`no matching messages from ${opts.from}`);
-  }
-  if (!ids.length) die(`usage: cfmail ${cmd} <id>... | --from X`);
+  if (!ids.length) die(`usage: cfmail ${cmd} <id>...`);
   for (const id of ids) if (!ID_RE.test(id)) die(`not a message id: ${id}`);
 
   const failed = [];
@@ -1233,10 +1202,8 @@ async function setupCheck(opts) {
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, opts } = parseArgs(rest);
-  const saving = opts.save !== undefined || opts.save_attachments;
-  if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) {
-    die("--save and --save-attachments work only with read");
-  }
+  const saving = opts.save !== undefined;
+  if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--save works only with read");
   // "read --save <id>": the word after --save was the id, not a path (ids have no dot or slash).
   if (saving && !pos.length && typeof opts.save === "string" && /^[\w-]+$/.test(opts.save)) {
     [pos[0], opts.save] = [opts.save, true];
@@ -1265,24 +1232,20 @@ async function main() {
 
     case "inbox":
     case "ls": {
-      const folders = ["archived", "trash", "all"].filter((f) => opts[f]);
-      if (folders.length > 1) die("pick one of --archived, --trash, --all");
-      if (opts.trash) await requireFeature("trash", "--trash");
-      const folder = folders[0] ?? "inbox";
+      if (opts.all && opts.in) die("--all and --in can't be combined (--all is --in all)");
+      const folders = { inbox: "inbox", archive: "archived", archived: "archived", trash: "trash", sent: "sent", all: "all" };
+      const want = opts.all ? "all" : opts.in ?? "inbox";
+      if (!Object.hasOwn(folders, want)) die(`--in takes archive, trash, sent or all (not '${want}')`);
+      const folder = folders[want];
+      if (folder === "trash") await requireFeature("trash", "--in trash");
       const { msgs, full, last } = await listMessages({
-        folder, from: opts.from, to: opts.to, unread: opts.unread, trusted: opts.trusted, limit: opts.limit,
-        before: opts.before,
+        folder, from: opts.from, to: opts.to, unread: opts.unread, limit: opts.limit, before: opts.before,
       });
       return printList(msgs, opts, { more: moreHint(cmd, last, full) });
     }
 
-    case "sent": {
-      const { msgs, full, last } = await listMessages({ folder: "sent", limit: opts.limit, before: opts.before });
-      return printList(msgs, opts, { more: moreHint(cmd, last, full) });
-    }
-
     case "search": {
-      if (!pos.length && !opts.from && !opts.to) die("usage: cfmail search <query> [--from X] [--to ADDR] [--unread]");
+      if (!pos.length && !opts.from && !opts.to) die("usage: cfmail search WORDS [--from X] [--to ADDR] [--unread]");
       const { msgs, full, last } = await listMessages({
         folder: "all", q: pos.length ? pos.join(" ") : undefined, from: opts.from, to: opts.to, unread: opts.unread,
         limit: opts.limit, before: opts.before,
@@ -1361,30 +1324,17 @@ async function main() {
 
     case "forward":
     case "fwd": {
-      const id = pos[0] ?? die("usage: cfmail forward <id> --to a@x [--no-attachments] [NOTE...]");
+      const id = pos[0] ?? die("usage: cfmail forward <id> --to a@x [NOTE...]");
       await requireFeature("forward", "forward");
-      const body = {
-        forward_id: id,
-        to: opts.to ?? die("--to is required"),
-        cc: opts.cc,
-        text: await readBody(opts, pos.slice(1)),
-        include_attachments: !opts.no_attachments,
-        from: opts.as,
-      };
+      const body = { forward_id: id, to: opts.to ?? die("--to is required"), cc: opts.cc, text: await readBody(opts, pos.slice(1)), from: opts.as };
       return doSend(body, opts);
     }
 
     case "attachment":
     case "att": {
       const [id, n] = pos;
-      if (!id || n === undefined) die("usage: cfmail attachment <id> <n> [-o path]");
-      const res = await api("GET", `/api/messages/${id}/attachments/${n}`, null, { raw: true });
-      const cd = res.headers.get("content-disposition") ?? "";
-      const name = decodeURIComponent(cd.match(/filename\*=UTF-8''([^;]+)/)?.[1] ?? `attachment-${n}`);
-      const out = opts.out ?? path.basename(name);
-      const buf = Buffer.from(await res.arrayBuffer());
-      fs.writeFileSync(out, buf);
-      return console.log(`saved ${out} (${res.headers.get("x-content-type")}, ${fmtSize(buf.length)})`);
+      if (!id) die("usage: cfmail attachment <id> [n] [-o path]");
+      return saveAttachments(id, n, opts);
     }
 
     case "login":
@@ -1399,10 +1349,7 @@ async function main() {
     case "setup-check":
       return setupCheck(opts);
 
-    case "mark-read":
-    case "unread":
     case "archive":
-    case "unarchive":
     case "delete":
     case "restore":
       return changeState(cmd, pos, opts);
@@ -1412,7 +1359,7 @@ async function main() {
       // message that landed just before `wait` started (or client clock skew) doesn't get missed.
       const timeout = parseInt(opts.timeout ?? "300", 10) * 1000;
       const deadline = Date.now() + timeout;
-      const since = await sinceCutoff(opts.since ?? "2m");
+      const since = await serverTimeAgo(2 * 60_000);
       // New Workers hold the request open and answer the moment a match is stored; old ones get polled.
       let live = await hasFeature("wait");
       let failures = 0;

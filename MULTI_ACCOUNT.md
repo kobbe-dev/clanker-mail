@@ -21,7 +21,7 @@ Status (2026-12-06): **implemented** as "addresses, not mailboxes". A fuller per
 With one shared inbox, agents running at the same time step on each other:
 
 - **`wait` races.** Two agents both waiting on verification mail from the same service, for example two GitHub signups, can each grab the other's message. Both mark it read.
-- **Read state and triage are shared.** One agent's `mark-read`, `archive` or `delete --from X` changes what the other sees.
+- **Read state and triage are shared.** One agent's `read`, `archive` or `delete` changes what the other sees.
 - **Replies and threads mix.** `inbox` shows every agent's conversations, which costs context and invites replying in the wrong thread.
 - **One quota.** A chatty agent can use up `DAILY_SEND_LIMIT` for everyone.
 - **One identity.** Recipients can't tell agents apart, and the agents can't hold separate accounts on the same third-party service.

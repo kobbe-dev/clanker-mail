@@ -232,6 +232,17 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/** A search query's words and "quoted phrases", at most 10. */
+function searchTerms(q: string): string[] {
+  // A bare word starting with a quote is a phrase that never closed (the phrase pattern found no closing
+  // quote): drop that quote. Quotes inside or after a word (27") are searched for.
+  const terms = [...q.matchAll(/"([^"]*)"|(\S+)/g)]
+    .map((m) => (m[1] ?? m[2].replace(/^"/, "")).trim())
+    .filter(Boolean);
+  if (terms.length > 10) throw new HttpError(400, "too many search words (10 at most)");
+  return terms;
+}
+
 /** Escape LIKE metacharacters; use with ESCAPE '\\'. */
 function likeEscape(s: string): string {
   return s.replace(/[\\%_]/g, (c) => "\\" + c);
@@ -918,12 +929,13 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     if (p.get("unread") === "1") where.push(`is_read = 0`);
     if (p.get("trusted") === "1") where.push(`trusted = 1`);
     if (p.get("has_attachment") === "1") where.push(`attachments != '[]'`);
-    const q = p.get("q");
-    if (q) {
-      const like = `%${likeEscape(q)}%`;
+    // Every word (or "quoted phrase") must appear somewhere: subject, sender, recipients or body.
+    const q = searchTerms(p.get("q") ?? "");
+    for (const term of q) {
+      const like = `%${likeEscape(term)}%`;
       where.push(`(subject LIKE ? ESCAPE '\\' OR from_addr LIKE ? ESCAPE '\\' OR from_name LIKE ? ESCAPE '\\'
-        OR text_body LIKE ? ESCAPE '\\' OR to_addrs LIKE ? ESCAPE '\\')`);
-      binds.push(like, like, like, like, like);
+        OR text_body LIKE ? ESCAPE '\\' OR to_addrs LIKE ? ESCAPE '\\' OR cc_addrs LIKE ? ESCAPE '\\')`);
+      binds.push(like, like, like, like, like, like);
     }
     const from = p.get("from");
     if (from) {
@@ -972,7 +984,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     // (answered the moment it is) or the time runs out (an empty list). Capped at MAX_WAIT_MS.
     const waitMs = waitParam(p.get("wait_ms"));
     // q scans message bodies, and a held query is re-run after every write.
-    if (waitMs && q) throw new HttpError(400, "wait_ms can't be combined with q; use from=, to= or subject=");
+    if (waitMs && q.length) throw new HttpError(400, "wait_ms can't be combined with q; use from=, to= or subject=");
     const rows = waitMs
       ? await db(env).waitFor<Row>(waitMs, sql, ...binds, limit)
       : await db(env).all<Row>(sql, ...binds, limit);

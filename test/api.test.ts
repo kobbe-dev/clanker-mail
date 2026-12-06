@@ -47,6 +47,18 @@ describe("list filters", () => {
     expect((await ids("q=code")).sort()).toEqual(["Sale", "Your code 1234"]);
   });
 
+  it("q= needs every word somewhere, in any order and field; quotes keep a phrase", async () => {
+    expect(await ids("q=sale%20news")).toEqual(["Sale"]); // body word + sender
+    expect(await ids("q=SAVE%20big")).toEqual(["Sale"]); // out of order
+    expect(await ids("q=code%20boss")).toEqual([]);
+    expect(await ids(`q=${encodeURIComponent('"big sale"')}`)).toEqual(["Sale"]);
+    expect(await ids(`q=${encodeURIComponent('"sale big"')}`)).toEqual([]);
+    expect(await ids(`q=${encodeURIComponent('"big sale')}`)).toEqual(["Sale"]); // a stray opening quote is dropped
+    expect(await ids(`q=${encodeURIComponent('sale"')}`)).toEqual([]); // a quote inside a word is searched for
+    expect(await ids(`q=${encodeURIComponent('sale" "big')}`)).toEqual([]); // both kept: "big has no closing quote...
+    expect(await ids(`q=${encodeURIComponent('news "big')}`)).toEqual(["Sale"]); // ...so its opening quote goes
+  });
+
   it("filters combine with AND", async () => {
     expect(await ids("q=code&from=shop")).toEqual(["Sale"]);
     expect(await ids("q=code&from=boss")).toEqual([]);
