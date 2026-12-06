@@ -113,6 +113,7 @@ The test mail goes only to the address that approved this machine or a full addr
 | Device token (`cfm_…`), one per machine | `cfmail login`: email the code it shows from a `TRUSTED_SENDERS` address. The Worker checks that address and DMARC, the same check that marks mail trusted | Everything in the API, except adding devices without email |
 | Admin token (`API_TOKEN` secret), optional | Set it yourself (`npx wrangler secret put API_TOKEN`, 16+ random characters), or `deploy.sh` generates it | Everything, including `cfmail login --token` (a device token without email) |
 
+- Every new login is reported by email to the address that approved it (or, for the admin token, the first full address in `TRUSTED_SENDERS`), with the command that revokes it. A login you didn't make doesn't go unnoticed. (`ALLOWED_RECIPIENTS=none` turns all sending off, this notice included.)
 - `cfmail devices` lists machines (with who approved them and when they were last used). `cfmail devices revoke <id>` cuts one off, and the others keep working. `cfmail logout` revokes this machine.
 - The Worker stores only SHA-256 hashes of device tokens. A code is good for 10 minutes and one device. At most 3 logins can wait per IP, and 20 in total.
 - Approval needs the subject to be exactly the code. A reply (`Re: …`) or a mail with `In-Reply-To` doesn't count, so a phishing mail that gets you to hit reply can't approve a stranger's login. Still, only email a code that your own `cfmail login` just printed.

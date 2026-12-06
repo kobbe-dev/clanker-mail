@@ -870,7 +870,7 @@ async function purgeTrash(env: Env, now = Date.now()): Promise<number> {
   return purged;
 }
 
-async function handleApi(req: Request, env: Env, who: Caller): Promise<Response> {
+async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const parts = path.split("/").filter(Boolean); // ["api", ...]
@@ -906,7 +906,7 @@ async function handleApi(req: Request, env: Env, who: Caller): Promise<Response>
     });
   }
 
-  if (parts[1] === "devices") return handleDevices(req, env, who, parts[2]);
+  if (parts[1] === "devices") return handleDevices(req, env, who, parts[2], ctx);
   if (parts[1] === "setup-check") {
     // Errors carry the dashboard links too, so the CLI can point at the page that fixes them.
     return handleSetupCheck(req, env, who, parts[2]).catch((e) => {
@@ -1168,6 +1168,48 @@ async function createDevice(env: Env, name: string, approvedBy: string) {
   return { device_id: id, device_name: name, token };
 }
 
+/**
+ * Mail the owner that a machine logged in, so a login they didn't make (say, a code they were tricked into
+ * emailing) doesn't go unnoticed. Goes to the address that approved it, else the first full address in
+ * TRUSTED_SENDERS. Sent straight through Email Sending, not sendMessage: a full send quota or an
+ * ALLOWED_RECIPIENTS list that leaves the owner out must not silence it, and it isn't the agent's mail
+ * (no Sent row). ALLOWED_RECIPIENTS=none still stops it: that turns all sending off. Logins are
+ * already rate-limited (pairing) or need the admin token, so the notices need no cap of their own.
+ * Never throws: the login has already happened.
+ */
+async function notifyNewDevice(env: Env, d: { id: string; name: string; approvedBy: string; ip?: string | null }) {
+  try {
+    const own = "@" + setting(env.FROM_ADDRESS).toLowerCase().split("@")[1];
+    const to = [d.approvedBy.toLowerCase(), ...parseList(env.TRUSTED_SENDERS)]
+      .find((a) => a.includes("@") && !a.startsWith("@") && !a.endsWith(own));
+    if (!to || allowedRecipients(env)?.length === 0) return;
+    const how = d.approvedBy === "admin-token" ? "the admin token (API_TOKEN)" : `an email from ${d.approvedBy}`;
+    await env.EMAIL.send({
+      from: { email: setting(env.FROM_ADDRESS), name: env.FROM_NAME || "Claude" },
+      to: [to],
+      subject: `New machine logged in to ${setting(env.FROM_ADDRESS)}`,
+      text:
+        `A machine just logged in to your agent's mailbox.\n\n` +
+        `  Name:        ${d.name} (the machine picks its own name)\n` +
+        `  Device id:   ${d.id}\n` +
+        `  Approved by: ${how}\n` +
+        (d.ip && d.ip !== "unknown" ? `  Network:     ${d.ip}\n` : "") +
+        `  Time:        ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC\n\n` +
+        `If this was you, there's nothing to do. If not, cut it off from a machine you trust:\n\n` +
+        `  cfmail devices revoke ${d.id}\n\n` +
+        `and check what else is logged in with \`cfmail devices\`.`,
+    });
+  } catch (e) {
+    console.error("new-device notice failed", e);
+  }
+}
+
+/** Run p after the response when the runtime allows it (ctx), else before returning. */
+async function afterResponse(ctx: ExecutionContext | undefined, p: Promise<unknown>): Promise<void> {
+  if (ctx) ctx.waitUntil(p);
+  else await p;
+}
+
 /** A JSON object body ({} when empty); anything else is a 400. */
 async function jsonObject(req: Request): Promise<Record<string, unknown>> {
   const text = await req.text();
@@ -1248,7 +1290,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
  * POST /pair/poll {poll_secret, wait_ms?}: pending, or the device token exactly once after approval.
  * With wait_ms, a pending login is held open until the code is approved or the time (or the code) runs out.
  */
-async function pairPoll(req: Request, env: Env): Promise<Response> {
+async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const { poll_secret, wait_ms } = await jsonObject(req);
   if (typeof poll_secret !== "string" || !poll_secret) throw new HttpError(400, "missing poll_secret");
   const hash = await sha256Hex(poll_secret);
@@ -1274,7 +1316,7 @@ async function pairPoll(req: Request, env: Env): Promise<Response> {
     );
     if (woke === null) return json({ status: "pending", superseded: true });
   }
-  const claimed = await claimPairing(env, hash);
+  const claimed = await claimPairing(env, hash, ctx);
   if (claimed) return claimed;
   const row = await db(env).first<{ expires_at: string }>(
     `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
@@ -1288,7 +1330,7 @@ async function pairPoll(req: Request, env: Env): Promise<Response> {
 }
 
 /** Turn an approved pairing into a device, or null if it isn't approved (or is gone). */
-async function claimPairing(env: Env, hash: string): Promise<Response | null> {
+async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Promise<Response | null> {
   const nowIso = new Date().toISOString();
   // Creating the device and deleting the pairing is one transaction: a failure leaves the
   // approval for the next poll, and a second (or racing) poll finds nothing left to claim.
@@ -1306,13 +1348,15 @@ async function claimPairing(env: Env, hash: string): Promise<Response | null> {
       nowIso,
     ],
     [
-      `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, approved_by`,
+      `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, approved_by, ip`,
       hash,
       nowIso,
     ],
   );
-  const claimed = del[0] as { device_name: string; approved_by: string } | undefined;
+  const claimed = del[0] as { device_name: string; approved_by: string; ip: string | null } | undefined;
   if (ins.length && claimed) {
+    // After the response: the token must reach the CLI even if the notice is slow or fails.
+    await afterResponse(ctx, notifyNewDevice(env, { id, name: claimed.device_name, approvedBy: claimed.approved_by, ip: claimed.ip }));
     return json({
       status: "approved",
       device_id: id,
@@ -1552,7 +1596,7 @@ async function purgeSetupChecks(env: Env): Promise<void> {
 }
 
 /** /api/devices: list, add with the admin token, revoke (any device, or "self"). */
-async function handleDevices(req: Request, env: Env, who: Caller, sub: string | undefined): Promise<Response> {
+async function handleDevices(req: Request, env: Env, who: Caller, sub: string | undefined, ctx?: ExecutionContext): Promise<Response> {
   const method = req.method;
   const extra = new URL(req.url).pathname.split("/").filter(Boolean).length > 3;
   if (!sub && method === "GET") {
@@ -1569,7 +1613,9 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
       throw new HttpError(403, "only the admin token (API_TOKEN) can add a device without email login", "ADMIN_ONLY");
     }
     const body = await jsonObject(req);
-    return json(await createDevice(env, deviceName(body.name), "admin-token"), 201);
+    const d = await createDevice(env, deviceName(body.name), "admin-token");
+    await afterResponse(ctx, notifyNewDevice(env, { id: d.device_id, name: d.device_name, approvedBy: "admin-token", ip: req.headers.get("cf-connecting-ip") }));
+    return json(d, 201);
   }
   if (sub && !extra && method === "DELETE") {
     let id = sub;
@@ -1587,12 +1633,12 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
 // ---------------------------------------------------------------- public routes
 
 /** Unauthenticated: setup page, installer, and the CLI and skill bundled with this Worker. */
-async function handlePublic(req: Request, env: Env): Promise<Response> {
+async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (req.method === "POST" && (path === "/pair/start" || path === "/pair/poll")) {
     try {
-      return path === "/pair/start" ? await pairStart(req, env) : await pairPoll(req, env);
+      return path === "/pair/start" ? await pairStart(req, env) : await pairPoll(req, env, ctx);
     } catch (e: any) {
       if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
       if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
@@ -1636,16 +1682,16 @@ async function handlePublic(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    if (!url.pathname.startsWith("/api/")) return handlePublic(req, env);
+    if (!url.pathname.startsWith("/api/")) return handlePublic(req, env, ctx);
 
     const who = await authenticate(req, env);
     if (who instanceof Response) return who;
 
     let res: Response;
     try {
-      res = await handleApi(req, env, who);
+      res = await handleApi(req, env, who, ctx);
     } catch (e: any) {
       if (e instanceof HttpError) res = json({ error: e.message, code: e.code }, e.status);
       else if (e instanceof SyntaxError) res = json({ error: `bad JSON body: ${e.message}` }, 400);

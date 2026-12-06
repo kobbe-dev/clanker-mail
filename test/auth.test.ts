@@ -77,6 +77,31 @@ describe("email login (pairing)", () => {
     expect(row.last_used_at).not.toBeNull();
   });
 
+  it("mails the approving address that a machine logged in, and a failed notice doesn't stop the login", async () => {
+    const { env: e, sent } = makeEnv();
+    await clear(e);
+    const s = await post(e, "/pair/start", { name: "laptop" }, "198.51.100.7");
+    await approve(e, s.code);
+    const p = await post(e, "/pair/poll", { poll_secret: s.poll_secret });
+    expect(p.status).toBe("approved");
+    expect(sent.length).toBe(1);
+    expect(sent[0].to).toEqual(["boss@example.org"]);
+    expect(sent[0].subject).toBe("New machine logged in to claude@agent.example.com");
+    expect(sent[0].text).toContain("laptop");
+    expect(sent[0].text).toContain(`cfmail devices revoke ${p.device_id}`);
+    expect(sent[0].text).toContain("an email from boss@example.org");
+    expect(sent[0].text).toContain("Network:     198.51.100.7");
+    expect(await db(e).first("SELECT id FROM messages WHERE direction = 'out'")).toBeNull(); // not the agent's mail
+
+    const { env: broken } = makeEnv({}, { fail: true });
+    await clear(broken);
+    const s2 = await post(broken, "/pair/start", { name: "desk" });
+    await approve(broken, s2.code);
+    const p2 = await post(broken, "/pair/poll", { poll_secret: s2.poll_secret });
+    expect(p2.status).toBe("approved");
+    expect(p2.token).toMatch(/^cfm_/);
+  });
+
   it("accepts 'cfmail CODE' as the subject", async () => {
     const s = await post(env, "/pair/start", {});
     await approve(env, `cfmail ${s.code}`);
@@ -208,6 +233,28 @@ describe("devices", () => {
     const r = await api(env, "POST", "/api/devices", { name: "more" }, d.token);
     expect(r.status).toBe(403);
     expect((await r.json() as any).code).toBe("ADMIN_ONLY");
+  });
+
+  it("a device minted with the admin token is reported to the first full trusted address", async () => {
+    const { env: e, sent } = makeEnv();
+    await clear(e);
+    const d = (await apiJson(e, "POST", "/api/devices", { name: "ci" })) as any;
+    expect(sent.map((m) => m.to)).toEqual([["boss@example.org"]]);
+    expect(sent[0].text).toContain("the admin token (API_TOKEN)");
+    expect(sent[0].text).toContain(d.device_id);
+
+    const { env: none, sent: sentNone } = makeEnv({ TRUSTED_SENDERS: "@trusted.example" } as any);
+    expect(((await apiJson(none, "POST", "/api/devices", { name: "ci" })) as any).__status).toBe(201);
+    expect(sentNone).toEqual([]); // a @domain entry names nobody to tell
+
+    // Neither a used-up send quota nor an allowlist without the owner silences it.
+    const { env: tight, sent: sentTight } = makeEnv({ ALLOWED_RECIPIENTS: "nobody@else.example", DAILY_SEND_LIMIT: "0" } as any);
+    await apiJson(tight, "POST", "/api/devices", { name: "ci" });
+    expect(sentTight.map((m) => m.to)).toEqual([["boss@example.org"]]);
+    // ...but ALLOWED_RECIPIENTS=none turns all sending off, the notice included.
+    const { env: off, sent: sentOff } = makeEnv({ ALLOWED_RECIPIENTS: "none" } as any);
+    await apiJson(off, "POST", "/api/devices", { name: "ci" });
+    expect(sentOff).toEqual([]);
   });
 
   it("lists devices, marking the caller's", async () => {
