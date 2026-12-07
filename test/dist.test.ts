@@ -61,6 +61,7 @@ describe("setup page", () => {
     await clearDb(env);
     const html = await (await api(env, "GET", "/", undefined, null)).text();
     expect(html).toContain("curl -fsSL https://worker.example/install | sh");
+    expect(html).toContain("Help me finish setting up clanker-mail from https://worker.example — walk me through Cloudflare Email Sending &amp; Routing, then install the CLI, pair, and run setup-check.");
     expect(html).toContain("<b>Access emails (login)</b><p>");
     expect(html).toContain("Set the <code>AGENT_EMAIL</code> secret");
     expect(html).toContain("Email Routing");

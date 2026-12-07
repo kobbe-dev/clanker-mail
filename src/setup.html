@@ -8,14 +8,14 @@
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root {
-  --bg: #0c0d10;
-  --surface: #14171c;
-  --elev: #1b1f26;
-  --fg: #eef0f4;
-  --fg2: #9ba1ae;
-  --fg3: #646b78;
-  --line: rgba(255, 255, 255, 0.075);
-  --line2: rgba(255, 255, 255, 0.14);
+  --bg: #0b0c0e;
+  --surface: #121418;
+  --elev: #191c22;
+  --fg: #ededef;
+  --fg2: #9aa0ac;
+  --fg3: #767c8a;
+  --line: rgba(255, 255, 255, 0.08);
+  --line2: rgba(255, 255, 255, 0.15);
   --hover: rgba(255, 255, 255, 0.045);
   --accent-solid: #f4f4f5;
   --accent-fg: #09090b;
@@ -25,17 +25,19 @@
   --warn: #fbbf24;
   --warn-bg: rgba(251, 191, 36, 0.10);
   --warn-line: rgba(251, 191, 36, 0.25);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f7f8fa;
-    --surface: #ffffff;
-    --elev: #f1f3f6;
-    --fg: #101318;
-    --fg2: #58606e;
-    --fg3: #8c94a3;
-    --line: rgba(15, 23, 42, 0.08);
-    --line2: rgba(15, 23, 42, 0.15);
+    --bg: #ffffff;
+    --surface: #f7f8fa;
+    --elev: #eff1f4;
+    --fg: #111317;
+    --fg2: #4b515e;
+    --fg3: #646a77;
+    --line: rgba(15, 23, 42, 0.085);
+    --line2: rgba(15, 23, 42, 0.16);
     --hover: rgba(15, 23, 42, 0.04);
     --accent-solid: #18181b;
     --accent-fg: #ffffff;
@@ -53,37 +55,32 @@ html, body {
   min-height: 100%;
   background: var(--bg);
   color: var(--fg);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.6 var(--sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-main { max-width: 680px; margin: 0 auto; padding: 52px 20px 72px; }
-code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-p code, li code, .mini code {
+main { max-width: 680px; margin: 0 auto; padding: 56px 20px 64px; }
+code { font-family: var(--mono); }
+p code, li code, .tab-panel p code {
   background: var(--elev);
-  border: 1px solid var(--line);
-  padding: 1px 6px;
-  border-radius: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
   font-size: 12.5px;
   color: var(--fg);
 }
 a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line2); }
 a:hover { text-decoration-color: var(--fg); }
 
+/* Header */
 .head {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  margin-bottom: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 32px;
 }
 .head-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 @media (max-width: 560px) { .head { flex-wrap: wrap; } }
-.ui-btn {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 5px 12px; border-radius: 99px; font-size: 12.5px; font-weight: 600;
-  text-decoration: none; white-space: nowrap;
-  background: var(--accent-solid); color: var(--accent-fg);
-  transition: filter 120ms ease;
-}
-.ui-btn:hover { filter: brightness(1.08); text-decoration: none; }
 .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .logo { width: 26px; height: 26px; flex: none; color: var(--fg); }
 h1 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
@@ -91,52 +88,88 @@ h1 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
 
 .pill {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 500; white-space: nowrap;
+  padding: 5px 10px; border-radius: 99px; font-size: 12px; font-weight: 500; white-space: nowrap;
 }
 .pill.ok { border: 1px solid var(--ok-line); background: var(--ok-bg); color: var(--ok); }
 .pill.todo { border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn); }
-.dot { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+.dot { width: 6px; height: 6px; border-radius: 99px; background: currentColor; }
 
+.ui-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 13px; border-radius: 8px; font-size: 13px; font-weight: 600;
+  text-decoration: none; white-space: nowrap;
+  background: var(--accent-solid); color: var(--accent-fg);
+  transition: filter 120ms ease;
+}
+.ui-btn:hover { filter: brightness(1.08); text-decoration: none; }
+
+/* Sections & Cards */
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 18px 20px;
-  margin-bottom: 14px;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 16px;
 }
 .card.warn { border-color: var(--warn-line); }
-.card-title {
-  font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em;
-  color: var(--fg3); margin: 0 0 12px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
 }
-.card-meta { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--fg3); }
+.card-title {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--fg3);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.card-meta { font-family: var(--sans); text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--fg3); }
 
+/* Rows inside cards */
 ul { list-style: none; padding: 0; margin: 0; }
 li {
-  display: flex; align-items: flex-start; gap: 12px; padding: 12px 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
   border-top: 1px solid var(--line);
 }
 li:first-child { border-top: 0; padding-top: 2px; }
-li:last-child { padding-bottom: 2px; }
+li:last-child { padding-bottom: 0; }
 .row-main { flex: 1; min-width: 0; }
-.row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-li b { font-weight: 600; font-size: 13.5px; color: var(--fg); }
-li p { margin: 5px 0 0; font-size: 13px; color: var(--fg2); }
+.row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+li b { font-weight: 600; font-size: 14px; color: var(--fg); }
+li p { margin: 6px 0 0; font-size: 13.5px; color: var(--fg2); }
 
 .mark {
-  width: 22px; height: 22px; border-radius: 7px; flex: none;
-  display: grid; place-items: center; font-size: 12px; font-weight: 600;
-  background: var(--elev); border: 1px solid var(--line2); color: var(--fg2);
+  font-family: var(--mono);
+  width: 22px; height: 22px; border-radius: 6px; flex: none;
+  display: grid; place-items: center; font-size: 11.5px; font-weight: 600;
+  background: var(--elev); color: var(--fg2);
+  margin-top: 1px;
 }
-.ok .mark { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
-.todo .mark { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+.ok .mark { background: var(--ok-bg); color: var(--ok); }
+.todo .mark { background: var(--warn-bg); color: var(--warn); }
 
 a.go {
   display: inline-flex; align-items: center; gap: 4px;
   font-size: 12.5px; font-weight: 500; color: var(--fg); text-decoration: none;
-  padding: 3px 9px; border-radius: 6px;
+  padding: 4px 10px; border-radius: 6px;
   background: var(--elev); border: 1px solid var(--line);
   transition: border-color 120ms ease, background 120ms ease; white-space: nowrap;
 }
@@ -148,40 +181,120 @@ p a.go {
 }
 p a.go:hover { text-decoration-color: var(--fg); background: none; }
 
-.subgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
-@media (max-width: 560px) { .subgrid { grid-template-columns: 1fr; } }
-.mini {
-  background: var(--bg); border: 1px solid var(--line); border-radius: 9px;
-  padding: 10px 12px; font-size: 12.5px; color: var(--fg2);
+/* Segmented Tabs */
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
 }
-.mini > b:first-child { display: block; color: var(--fg); font-size: 12.5px; margin-bottom: 4px; }
-.mini b { color: var(--fg); font-weight: 600; }
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--fg3);
+  font: 12.5px/1.2 var(--sans);
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.seg button:hover { color: var(--fg2); }
+.seg button[aria-selected="true"] {
+  background: var(--elev);
+  color: var(--fg);
+}
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+.route-tabs { margin-top: 10px; }
+.route-panel { margin-top: 10px; font-size: 13.5px; color: var(--fg2); }
+.route-panel b { font-size: 13.5px; font-weight: 500; }
 
+/* Command / Copy boxes */
 .cmd {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  background: var(--bg); border: 1px solid var(--line2); border-radius: 10px;
-  padding: 11px 12px 11px 14px; overflow-x: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 11px 12px 11px 14px;
 }
 .cmd-line { display: flex; align-items: center; min-width: 0; overflow-x: auto; }
-.prompt { color: var(--fg3); user-select: none; margin-right: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
-.cmd code { font-size: 13px; color: var(--fg); white-space: nowrap; }
+.prompt {
+  color: var(--fg3);
+  user-select: none;
+  margin-right: 8px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.cmd code { font-size: 12.5px; color: var(--fg); white-space: nowrap; }
+.cmd code.wrap { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
 .copy-btn {
-  cursor: pointer; border: 1px solid var(--line2); background: var(--elev); color: var(--fg);
-  padding: 5px 11px; border-radius: 7px; font: 12.5px/1.2 inherit; font-weight: 500;
-  transition: all 120ms ease; flex: none;
+  cursor: pointer;
+  border: 1px solid var(--line2);
+  background: var(--elev);
+  color: var(--fg);
+  padding: 5px 11px;
+  border-radius: 6px;
+  font: 12px/1.2 var(--sans);
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  flex: none;
 }
 .copy-btn:hover { background: var(--accent-solid); color: var(--accent-fg); border-color: transparent; }
 .copy-btn.copied { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
 
-.desc { margin: 0 0 14px; font-size: 13px; color: var(--fg2); }
-.hint { margin: 10px 0 0; font-size: 12.5px; color: var(--fg2); }
+.hint { margin: 10px 0 0; font-size: 13px; color: var(--fg2); }
+.agent-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 12px;
+}
+.agent-bar-text {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-bar-text strong { font-family: var(--sans); color: var(--fg); font-weight: 600; margin-right: 6px; }
+@media (max-width: 560px) {
+  .agent-bar { flex-direction: column; align-items: stretch; }
+  .agent-bar .copy-btn { align-self: flex-start; }
+}
+
+/* Footer */
 .foot {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin-top: 18px; padding: 0 4px; font-size: 12px; color: var(--fg3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 0 2px;
+  font-size: 12.5px;
+  color: var(--fg3);
 }
 .foot code {
-  background: var(--elev); border: 1px solid var(--line);
-  padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: var(--fg2);
+  background: var(--elev);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--fg2);
+}
+
+@media (max-width: 560px) {
+  .card-head { flex-direction: column; align-items: flex-start; }
 }
 </style>
 </head>
@@ -203,33 +316,39 @@ p a.go:hover { text-decoration-color: var(--fg); background: none; }
 
   {{SETTINGS_CARD}}
 
+  <div class="agent-bar">
+    <div class="agent-bar-text"><strong>Paste to your AI agent:</strong><span id="agent-cmd">Help me finish setting up clanker-mail from {{ORIGIN}} — walk me through Cloudflare Email Sending &amp; Routing, then install the CLI, pair, and run setup-check.</span></div>
+    <button type="button" class="copy-btn" data-copy="agent-cmd" aria-describedby="agent-cmd">Copy</button>
+  </div>
+
   <section class="card">
-    <div class="card-title">
-      <span>1. Cloudflare Dashboard Setup</span>
-      <span class="card-meta">Required before login</span>
+    <div class="card-head">
+      <h2 class="card-title">01 · Cloudflare Setup</h2>
+      <span class="card-meta">Use <code>AGENT_EMAIL</code>'s exact domain</span>
     </div>
-    <p class="desc">Use <code>AGENT_EMAIL</code>'s <em>exact</em> domain (for <code>claude@agent.example.com</code>, that's <code>agent.example.com</code>, not <code>example.com</code>).</p>
     <ul>
       <li>
         <span class="mark">1</span>
         <div class="row-main">
           <div class="row-top"><b>Enable Sending</b> {{LINK_SENDING}}</div>
-          <p><b>Onboard Domain</b> → your agent email's domain, and wait until it shows as verified. A subdomain is onboarded on its own. Sending to arbitrary recipients requires the {{LINK_PLANS}}.</p>
+          <p>Click <b>Onboard Domain</b> and enter your agent's domain (e.g. <code>agent.example.com</code>). Sending to arbitrary recipients requires the {{LINK_PLANS}}.</p>
         </div>
       </li>
       <li>
         <span class="mark">2</span>
         <div class="row-main">
           <div class="row-top"><b>Enable Receiving</b> {{LINK_ROUTING}}</div>
-          <div class="subgrid">
-            <div class="mini">
-              <b>Apex domain (<code>claude@example.com</code>)</b>
-              <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → {{WORKER}}.
+          <div class="route-tabs">
+            <div class="seg" role="tablist" aria-label="Domain type">
+              <button type="button" role="tab" aria-selected="true" data-group="route" data-tab="subdomain">Subdomain</button>
+              <button type="button" role="tab" aria-selected="false" data-group="route" data-tab="apex">Apex domain</button>
             </div>
-            <div class="mini">
-              <b>Subdomain (<code>claude@agent.example.com</code>)</b>
-              Note: catch-all only works on the apex. Add under <b>Settings → Subdomains</b>, enable <b>Subaddressing</b> (for <code>+tag</code>s), then <b>Routing Rules → Create address</b> → <b>Send to a Worker</b> → {{WORKER}}.
-            </div>
+          </div>
+          <div class="tab-panel route-panel active" data-group="route" data-panel="subdomain">
+            Add your subdomain under <b>Settings → Subdomains</b>, enable <b>Subaddressing</b> (for <code>+tag</code>s), then <b>Routing Rules → Create address</b> → <b>Send to a Worker</b> → {{WORKER}} (catch-all only works on the apex).
+          </div>
+          <div class="tab-panel route-panel" data-group="route" data-panel="apex">
+            Go to <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → {{WORKER}}.
           </div>
         </div>
       </li>
@@ -237,44 +356,81 @@ p a.go:hover { text-decoration-color: var(--fg); background: none; }
   </section>
 
   <section class="card">
-    <div class="card-title">
-      <span>2. Install CLI &amp; Agent Skill</span>
-      <span class="card-meta">Node 18+</span>
+    <div class="card-head">
+      <h2 class="card-title">02 · Connect</h2>
+      <div class="seg" role="tablist" aria-label="Connection method">
+        <button type="button" role="tab" aria-selected="true" data-group="connect" data-tab="cli">CLI + Skill (Recommended)</button>
+        <button type="button" role="tab" aria-selected="false" data-group="connect" data-tab="mcp">MCP</button>
+      </div>
     </div>
-    <div class="cmd">
-      <div class="cmd-line"><span class="prompt">$</span><code id="install-cmd">curl -fsSL {{ORIGIN}}/install | sh</code></div>
-      <button type="button" class="copy-btn" id="copy-btn">Copy</button>
-    </div>
-    <p class="hint">Runs <code>clanker-mail login</code> — approve the machine by emailing a code from your access address. The CLI automatically stays updated with this Worker.</p>
-    <p class="hint">Once installed, run <code>clanker-mail setup-check</code> and reply to the test email to verify sending, receiving, and DMARC trust end-to-end.</p>
-  </section>
 
-  <section class="card">
-    <div class="card-title">
-      <span>Or Connect via MCP</span>
-      <span class="card-meta">For agents without a CLI</span>
+    <div class="tab-panel active" data-group="connect" data-panel="cli">
+      <div class="cmd">
+        <div class="cmd-line"><span class="prompt">$</span><code id="install-cmd">curl -fsSL {{ORIGIN}}/install | sh</code></div>
+        <button type="button" class="copy-btn" id="copy-btn" data-copy="install-cmd" aria-describedby="install-cmd">Copy</button>
+      </div>
+      <p class="hint">Preferred whenever your agent has shell access (Node 18+). Pairs by emailing a code from your access address — then run <code>clanker-mail setup-check</code>.</p>
     </div>
-    <p class="desc">Point any Streamable HTTP MCP client at <code>{{ORIGIN}}/mcp</code> with <code>Authorization: Bearer &lt;token&gt;</code> (your <code>API_TOKEN</code> or a device token), or run <code>clanker-mail mcp</code> for local stdio clients.</p>
+
+    <div class="tab-panel" data-group="connect" data-panel="mcp">
+      <div class="cmd">
+        <div class="cmd-line"><code id="mcp-url">{{ORIGIN}}/mcp</code></div>
+        <button type="button" class="copy-btn" data-copy="mcp-url" aria-describedby="mcp-url">Copy</button>
+      </div>
+      <p class="hint">For agents without shell/CLI access. Streamable HTTP MCP endpoint using <code>Authorization: Bearer &lt;token&gt;</code> (<code>API_TOKEN</code> or a device token), or <code>clanker-mail mcp</code> for local stdio.</p>
+    </div>
   </section>
 
   <footer class="foot">
-    <span>Uptime checks: <code>/health</code>{{UI_LINK}}</span>
+    <span>Health: <code>/health</code>{{UI_LINK}}</span>
     <span>clanker-mail Worker</span>
   </footer>
 </main>
 <script>
-const btn = document.getElementById("copy-btn");
-const cmd = document.getElementById("install-cmd");
-if (btn && cmd && navigator.clipboard) {
-  btn.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(cmd.textContent || "");
-      btn.textContent = "Copied";
-      btn.classList.add("copied");
-      setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400);
-    } catch {}
+document.querySelectorAll("[data-group][role='tab']").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const group = tab.getAttribute("data-group");
+    const target = tab.getAttribute("data-tab");
+    document.querySelectorAll(`[data-group="${group}"][role="tab"]`).forEach((t) => {
+      t.setAttribute("aria-selected", String(t === tab));
+    });
+    document.querySelectorAll(`[data-group="${group}"][data-panel]`).forEach((p) => {
+      p.classList.toggle("active", p.getAttribute("data-panel") === target);
+    });
   });
-}
+});
+
+document.querySelectorAll("[data-copy]").forEach((btn) => {
+  let timer = null;
+  btn.addEventListener("click", async () => {
+    const el = document.getElementById(btn.getAttribute("data-copy") || "");
+    const text = el && el.textContent ? el.textContent.trim() : "";
+    if (!text) return;
+    let ok = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch {}
+    }
+    if (!ok) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "0";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand("copy"); } catch {}
+      document.body.removeChild(ta);
+      btn.focus();
+    }
+    if (!ok) return;
+    btn.textContent = "Copied";
+    btn.classList.add("copied");
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400);
+  });
+});
 </script>
 </body>
 </html>
