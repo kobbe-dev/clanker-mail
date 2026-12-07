@@ -17,6 +17,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -52,12 +53,13 @@ Organizing
   clanker-mail archive | delete | restore <id>...
                                          delete moves to trash (30 days); restore puts mail back in the inbox
 
-Web UI
+Web UI & MCP
   clanker-mail ui [DIR] [--port 4123] [--no-open] [--builtin]
                                          Start a local web UI & /api/* proxy on 127.0.0.1
                                          Uses DIR, or ~/.config/clanker-mail/ui/ if present, else the built-in UI
   clanker-mail ui --eject [DIR] [--force]      Write the built-in UI + API.md to DIR (default ~/.config/clanker-mail/ui)
                                          to customize or build your own GUI on top of clanker-mail
+  clanker-mail mcp                             Run a stdio MCP server bridged to your Worker's /mcp endpoint
 
 Setup
   clanker-mail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
@@ -2426,6 +2428,122 @@ function builtinUiHtml() {
   return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "ui.html"), "utf8");
 }
 
+// ------------------------------------------------------------ mcp (stdio bridge)
+
+/**
+ * Stdio MCP server: forwards newline-delimited JSON-RPC 2.0 messages on stdin/stdout to the
+ * Worker's POST /mcp endpoint using this machine's configured Bearer token.
+ */
+async function runMcp() {
+  const { url, token } = config();
+  const endpoint = `${url}/mcp`;
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const inflight = new Set();
+  const MAX_INFLIGHT = 8;
+
+  const writeLine = (obj) => {
+    process.stdout.write(`${JSON.stringify(obj)}\n`);
+  };
+
+  const forwardLine = async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      writeLine({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+
+    const replyError = (code, message) => {
+      if (Array.isArray(parsed)) {
+        const errs = parsed
+          .filter((m) => m && typeof m === "object" && Object.prototype.hasOwnProperty.call(m, "id") && m.id !== undefined)
+          .map((m) => ({ jsonrpc: "2.0", id: m.id, error: { code, message } }));
+        if (errs.length) writeLine(errs);
+      } else if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, "id") && parsed.id !== undefined) {
+        writeLine({ jsonrpc: "2.0", id: parsed.id, error: { code, message } });
+      }
+    };
+
+    let res;
+    let text;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: trimmed,
+        // Allow slightly more than MAX_WAIT_MS (60s) so email_wait long-polls don't get cut short.
+        signal: AbortSignal.timeout(75_000),
+      });
+      if (res.status === 202) {
+        void selfUpdate(url, res.headers);
+        return;
+      }
+      text = (await res.text()).trim();
+    } catch (e) {
+      replyError(-32000, `Worker request failed: ${e.cause?.message ?? e.message}`);
+      return;
+    }
+
+    // Don't block MCP handshake/tool responses on background CLI self-updates.
+    void selfUpdate(url, res.headers);
+
+    if (!res.ok) {
+      // Forward valid JSON-RPC error payloads directly; wrap HTTP/auth errors as JSON-RPC errors.
+      try {
+        const errObj = JSON.parse(text);
+        if (errObj && errObj.jsonrpc === "2.0" && errObj.error) {
+          writeLine(errObj);
+          return;
+        }
+      } catch {}
+      let msg = `HTTP ${res.status}`;
+      if (res.status === 401) msg = "unauthorized (HTTP 401): run `clanker-mail login` to pair this machine";
+      else if (res.status === 404) msg = "the deployed Worker does not have /mcp yet; redeploy it to enable MCP";
+      else if (text) msg = `${text} (HTTP ${res.status})`;
+      replyError(-32000, msg);
+      return;
+    }
+
+    if (!text) return;
+    try {
+      writeLine(JSON.parse(text));
+    } catch {
+      replyError(-32000, "Worker returned non-JSON response on /mcp");
+    }
+  };
+
+  await new Promise((resolve) => {
+    let closed = false;
+    const done = () => {
+      if (closed && inflight.size === 0) resolve();
+    };
+    rl.on("line", (line) => {
+      const p = forwardLine(line)
+        .catch((e) => {
+          process.stderr.write(`clanker-mail mcp: ${e?.message ?? e}\n`);
+        })
+        .finally(() => {
+          inflight.delete(p);
+          if (!closed && inflight.size < MAX_INFLIGHT) rl.resume();
+          done();
+        });
+      inflight.add(p);
+      if (inflight.size >= MAX_INFLIGHT) rl.pause();
+    });
+    rl.on("close", () => {
+      closed = true;
+      done();
+    });
+  });
+}
+
 // ------------------------------------------------------------ commands
 
 async function main() {
@@ -2695,6 +2813,9 @@ async function main() {
 
     case "ui":
       return runUi(pos, opts);
+
+    case "mcp":
+      return runMcp();
 
     case "archive":
     case "delete":

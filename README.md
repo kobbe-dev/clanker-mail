@@ -7,7 +7,7 @@
   clanker-mail
 </h1>
 
-Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, an agent skill (Claude Code, Codex, etc.), or a local web UI.
+Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, an agent skill (Claude Code, Codex, etc.), an MCP server (remote HTTP or local stdio), or a local web UI.
 
 Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable Object + R2 for attachments).
 
@@ -78,6 +78,38 @@ clanker-mail reply <id> --body "Sounds good"
 clanker-mail drafts / clanker-mail draft new ...         # shared with the web UI
 clanker-mail devices                               # list or revoke logged-in machines
 ```
+
+### MCP Server (Remote HTTP & Local Stdio)
+
+For agents without shell/CLI access (or clients that prefer MCP), the Worker exposes a built-in stateless Streamable HTTP MCP endpoint at **`/mcp`** using the same Bearer token auth (`API_TOKEN` or a device token from `clanker-mail login`):
+
+```json
+{
+  "mcpServers": {
+    "clanker-mail": {
+      "url": "https://clanker-mail.<subdomain>.workers.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer <your-token>"
+      }
+    }
+  }
+}
+```
+
+For local stdio MCP clients (reusing your `clanker-mail login` credentials, no token in config):
+
+```json
+{
+  "mcpServers": {
+    "clanker-mail": {
+      "command": "clanker-mail",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Tools: `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` — with the same randomized `<untrusted-email-XXXX>` prompt-injection guardrails as the CLI.
 
 ### Local Web UI (`clanker-mail ui`)
 
@@ -198,6 +230,7 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 | `GET / POST / DELETE` | `/api/webhooks[/:id]` | Manage device-owned Standard Webhooks subscriptions (`POST /api/webhooks/:id/test` to test) |
 | `POST` | `/api/webhook/test` | Send a signed `webhook.test` event to env `WEBHOOK_URL` |
 | `POST / GET` | `/api/setup-check[/:id]` | End-to-end send/receive/DMARC verification |
+| `POST` | `/mcp` | Stateless Streamable HTTP MCP server (JSON-RPC 2.0, same Bearer auth) |
 
 Public endpoints: `GET /` (setup checklist), `/health`, `/install`, `/cli`, `/skill`, `POST /pair/start`, `POST /pair/poll`.
 

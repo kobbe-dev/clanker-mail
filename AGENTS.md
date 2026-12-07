@@ -5,6 +5,7 @@
 ## Layout
 
 - `src/index.ts` — Worker HTTP API, inbound `email()`, outbound `env.EMAIL.send()`, and scheduled trash purge.
+- `src/mcp.ts` — Stateless Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0) wrapping the internal API.
 - `src/mailbox.ts` — `Mailbox` SQLite Durable Object, schema/migrations, `Db` wrapper, and long-polling `waitFor`.
 - `src/dist.ts` — Bundles `cli/clanker-mail` (inlining `cli/ui.html`), `skill/clanker-mail/SKILL.md`, and `install.sh` as text modules (`wrangler.jsonc` `rules`) for self-updating assets.
 - `cli/clanker-mail` — Single-file, zero-dependency Node 18+ CLI and local proxy for `clanker-mail ui`.

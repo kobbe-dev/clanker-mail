@@ -15,6 +15,7 @@ import {
   webhookUrl,
   type WebhookTarget,
 } from "./webhook";
+import { handleMcp, type InternalApi } from "./mcp";
 
 export { Mailbox } from "./mailbox";
 
@@ -61,6 +62,7 @@ const FEATURES = [
   "drafts",
   "webhooks",
   "scopes",
+  "mcp",
 ];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
@@ -2440,21 +2442,40 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
 export default {
   async fetch(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
-    if (!url.pathname.startsWith("/api/")) return handlePublic(req, env, ctx);
+    const normPath = url.pathname.replace(/\/+$/, "") || "/";
+    const isMcp = normPath === "/mcp";
+    if (!url.pathname.startsWith("/api/") && !isMcp) return handlePublic(req, env, ctx);
 
     const who = await authenticate(req, env);
-    if (who instanceof Response) return who;
+    if (who instanceof Response) {
+      if (isMcp && who.status === 401) who.headers.set("www-authenticate", "Bearer");
+      return who;
+    }
+
+    const runApi = async (r: Request): Promise<Response> => {
+      try {
+        return await handleApi(r, env, who, ctx);
+      } catch (e: any) {
+        if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
+        if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
+        console.error(e);
+        return json({ error: String(e?.message ?? e) }, 500);
+      }
+    };
 
     let res: Response;
-    try {
-      res = await handleApi(req, env, who, ctx);
-    } catch (e: any) {
-      if (e instanceof HttpError) res = json({ error: e.message, code: e.code }, e.status);
-      else if (e instanceof SyntaxError) res = json({ error: `bad JSON body: ${e.message}` }, 400);
-      else {
-        console.error(e);
-        res = json({ error: String(e?.message ?? e) }, 500);
-      }
+    if (isMcp) {
+      const internalApi: InternalApi = (method, path, body) =>
+        runApi(
+          new Request(`https://mcp.internal${path}`, {
+            method,
+            headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+            body: body !== undefined ? JSON.stringify(body) : undefined,
+          }),
+        );
+      res = await handleMcp(req, internalApi);
+    } else {
+      res = await runApi(req);
     }
     // Lets the CLI notice that the Worker carries a different CLI or skill, and update itself
     // (on errors too, so a command the old CLI gets wrong still triggers the update).

@@ -1880,3 +1880,69 @@ test("devices marks read-scoped devices as [read-only]", async () => {
     },
   );
 });
+
+test("mcp: bridges stdio JSON-RPC to POST /mcp with Bearer auth and handles notifications & errors", async () => {
+  await withAuthWorker(
+    {
+      "POST /mcp": (r) => {
+        if (r.body.method === "notifications/initialized") return [202, null];
+        if (r.body.method === "initialize") {
+          return [
+            200,
+            {
+              jsonrpc: "2.0",
+              id: r.body.id,
+              result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "clanker-mail", version: "1.0.0" } },
+            },
+          ];
+        }
+        return [200, { jsonrpc: "2.0", id: r.body.id, result: {} }];
+      },
+    },
+    async ({ w, go }) => {
+      const input = [
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }),
+        JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+        "not-json",
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+      ].join("\n") + "\n";
+      const r = await go(["mcp"], { input, env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      const lines = r.out.trim().split("\n").map((l) => JSON.parse(l));
+      assert.equal(lines.length, 3);
+      const byId = new Map(lines.map((l) => [l.id, l]));
+      assert.equal(byId.get(1).result.serverInfo.name, "clanker-mail");
+      assert.equal(byId.get(null).error.code, -32700);
+      assert.deepEqual(byId.get(2).result, {});
+      assert.equal(w.reqs.length, 3);
+      assert.equal(w.reqs[0].auth, "Bearer cm_tok");
+    },
+  );
+});
+
+test("mcp: wraps 401/404 HTTP errors and forwards 400 JSON-RPC errors without corrupting stdout", async () => {
+  await withAuthWorker(
+    {
+      "POST /mcp": (r) => {
+        if (r.body.id === 1) return [401, { error: "unauthorized" }];
+        if (r.body.id === 2) return [404, { error: "not found" }];
+        if (r.body.id === 3) return [400, { jsonrpc: "2.0", id: 3, error: { code: -32600, message: "Invalid Request" } }];
+        return [200, { jsonrpc: "2.0", id: r.body.id, result: {} }];
+      },
+    },
+    async ({ w, go }) => {
+      const input = [
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+        JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping" }),
+      ].join("\n") + "\n";
+      const r = await go(["mcp"], { input, env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      const lines = r.out.trim().split("\n").map((l) => JSON.parse(l));
+      const byId = new Map(lines.map((l) => [l.id, l]));
+      assert.match(byId.get(1).error.message, /HTTP 401.*clanker-mail login/);
+      assert.match(byId.get(2).error.message, /does not have \/mcp yet/);
+      assert.equal(byId.get(3).error.code, -32600);
+    },
+  );
+});

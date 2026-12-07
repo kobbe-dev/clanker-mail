@@ -236,6 +236,14 @@ p a.go:hover { text-decoration-color: var(--fg); background: none; }
     <p class="hint">Once installed, run <code>clanker-mail setup-check</code> and reply to the test email to verify sending, receiving, and DMARC trust end-to-end.</p>
   </section>
 
+  <section class="card">
+    <div class="card-title">
+      <span>Or Connect via MCP</span>
+      <span class="card-meta">For agents without a CLI</span>
+    </div>
+    <p class="desc">Point any Streamable HTTP MCP client at <code>{{ORIGIN}}/mcp</code> with <code>Authorization: Bearer &lt;token&gt;</code> (your <code>API_TOKEN</code> or a device token), or run <code>clanker-mail mcp</code> for local stdio clients.</p>
+  </section>
+
   <footer class="foot">
     <span>Uptime checks: <code>/health</code></span>
     <span>clanker-mail Worker</span>

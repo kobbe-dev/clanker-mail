@@ -27,6 +27,7 @@ describe("auth + status", () => {
       "drafts",
       "webhooks",
       "scopes",
+      "mcp",
     ]);
     expect(s.drafts).toBe(0);
     expect(s.webhooks).toBe(0);
