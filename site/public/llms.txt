@@ -1,0 +1,62 @@
+# clanker-mail
+
+> Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from a CLI, agent skill, MCP server, or web UI.
+
+- Website: https://clankermail.com
+- GitHub: https://github.com/tordrt/clanker-mail
+- Deploy to Cloudflare: https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail
+- License: MIT
+
+## Architecture
+
+clanker-mail is a self-contained, 1-click deploy Cloudflare Worker backed by a SQLite Durable Object (messages, threads, drafts, devices, webhooks) and R2 (raw .eml, HTML bodies, attachments).
+
+- Inbound: Cloudflare Email Routing -> Worker email() handler -> Durable Object SQLite + R2
+- Outbound: CLI / MCP / Web UI -> Worker /api/send -> Cloudflare Email Sending (env.EMAIL.send())
+- Cost: Free on Cloudflare Workers Free plan (unlimited inbound + outbound to verified addresses). $5/mo Workers Paid plan for outbound to arbitrary recipients (includes 3,000 emails/mo).
+
+## Setup Guide (for AI agents helping a user set up clanker-mail)
+
+Prerequisites:
+- A Cloudflare account with a domain on Cloudflare DNS.
+- Node 18+ locally for the CLI.
+
+### Step 1: Deploy the Worker
+Have the user click the Deploy to Cloudflare button:
+https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail
+
+Leave the Git repo and build/deploy defaults as-is, and fill in two required secrets:
+1. `AGENT_EMAIL`: The agent's email address (e.g. `claude@agent.yourdomain.com`). Using a subdomain keeps it separate from main mail. Can also include comma-separated extra addresses or `@domain.com`s to send/reply as.
+2. `ACCESS_EMAILS`: The user's own email(s) or `@yourdomain.com`. Used to approve device logins by email and mark inbound mail from those addresses as trusted.
+
+When deployment finishes, open `https://clanker-mail.<subdomain>.workers.dev` — it displays a live setup checklist and direct links to the two Cloudflare dashboard steps below.
+
+### Step 2: Enable Sending & Receiving in Cloudflare
+Use `AGENT_EMAIL`'s exact domain (e.g. `agent.yourdomain.com`):
+1. Sending: Cloudflare Dashboard -> Email Service -> Email Sending -> Onboard Domain -> enter that domain.
+2. Receiving: Cloudflare Dashboard -> Email Service -> Email Routing -> select the zone:
+   - Apex domain (`claude@yourdomain.com`): Routing Rules -> Catch-all -> Send to a Worker -> `clanker-mail`.
+   - Subdomain (`claude@agent.yourdomain.com`): Settings -> Subdomains -> add subdomain, enable Subaddressing (for `+tag`s), then Routing Rules -> Create address for `AGENT_EMAIL` -> Send to a Worker -> `clanker-mail`.
+
+### Step 3: Install the CLI & Skill Locally
+Replace `<subdomain>` with the user's Worker URL:
+
+```sh
+curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
+```
+
+This installs `clanker-mail` to `~/.local/bin` and the `clanker-mail` skill to `~/.claude/skills/clanker-mail` and `~/.agents/skills/clanker-mail`, then runs `clanker-mail login`. The user sends the printed 8-character code from their `ACCESS_EMAILS` address to approve the machine.
+
+Verify end-to-end delivery:
+
+```sh
+clanker-mail setup-check
+```
+
+## Interfaces
+
+- CLI: `clanker-mail inbox`, `read`, `wait --to claude+tag@... --links`, `send`, `reply`, `drafts`, `devices`, `ui`
+- Remote HTTP MCP: `POST https://clanker-mail.<subdomain>.workers.dev/mcp` (Authorization: Bearer <token>)
+- Local stdio MCP: `clanker-mail mcp`
+- Web UI: Hosted at `https://clanker-mail.<subdomain>.workers.dev/ui` or locally via `clanker-mail ui`
+- Prompt-injection guardrails: Inbound mail from outside `ACCESS_EMAILS` (or failing DMARC) is flagged `[untrusted]` and wrapped in randomized `<untrusted-email-XXXX>` tags.

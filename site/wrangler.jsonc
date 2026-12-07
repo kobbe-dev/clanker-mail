@@ -1,0 +1,11 @@
+{
+  "name": "clankermail-site",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public"
+  },
+  "routes": [
+    { "pattern": "clankermail.com", "custom_domain": true },
+    { "pattern": "www.clankermail.com", "custom_domain": true }
+  ]
+}
