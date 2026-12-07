@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>clanker-mail</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #0c0d10;
+  --surface: #14171c;
+  --elev: #1b1f26;
+  --fg: #eef0f4;
+  --fg2: #9ba1ae;
+  --fg3: #646b78;
+  --line: rgba(255, 255, 255, 0.075);
+  --line2: rgba(255, 255, 255, 0.14);
+  --hover: rgba(255, 255, 255, 0.045);
+  --accent-solid: #f4f4f5;
+  --accent-fg: #09090b;
+  --ok: #34d399;
+  --ok-bg: rgba(52, 211, 153, 0.10);
+  --ok-line: rgba(52, 211, 153, 0.25);
+  --warn: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.10);
+  --warn-line: rgba(251, 191, 36, 0.25);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f7f8fa;
+    --surface: #ffffff;
+    --elev: #f1f3f6;
+    --fg: #101318;
+    --fg2: #58606e;
+    --fg3: #8c94a3;
+    --line: rgba(15, 23, 42, 0.08);
+    --line2: rgba(15, 23, 42, 0.15);
+    --hover: rgba(15, 23, 42, 0.04);
+    --accent-solid: #18181b;
+    --accent-fg: #ffffff;
+    --ok: #059669;
+    --ok-bg: rgba(5, 150, 105, 0.08);
+    --ok-line: rgba(5, 150, 105, 0.22);
+    --warn: #d97706;
+    --warn-bg: rgba(217, 119, 6, 0.08);
+    --warn-line: rgba(217, 119, 6, 0.22);
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+main { max-width: 680px; margin: 0 auto; padding: 52px 20px 72px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+p code, li code, .mini code {
+  background: var(--elev);
+  border: 1px solid var(--line);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line2); }
+a:hover { text-decoration-color: var(--fg); }
+
+.head {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  margin-bottom: 24px;
+}
+.brand { display: flex; align-items: center; gap: 11px; }
+.logo { width: 26px; height: 26px; flex: none; color: var(--fg); }
+h1 { font-size: 19px; font-weight: 600; letter-spacing: -0.02em; margin: 0; }
+.sub { color: var(--fg2); font-size: 13.5px; margin: 2px 0 0; }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 99px; font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+.pill.ok { border: 1px solid var(--ok-line); background: var(--ok-bg); color: var(--ok); }
+.pill.todo { border: 1px solid var(--warn-line); background: var(--warn-bg); color: var(--warn); }
+.dot { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+}
+.card.warn { border-color: var(--warn-line); }
+.card-title {
+  font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em;
+  color: var(--fg3); margin: 0 0 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.card-meta { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--fg3); }
+
+ul { list-style: none; padding: 0; margin: 0; }
+li {
+  display: flex; align-items: flex-start; gap: 12px; padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+li:first-child { border-top: 0; padding-top: 2px; }
+li:last-child { padding-bottom: 2px; }
+.row-main { flex: 1; min-width: 0; }
+.row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+li b { font-weight: 600; font-size: 13.5px; color: var(--fg); }
+li p { margin: 5px 0 0; font-size: 13px; color: var(--fg2); }
+
+.mark {
+  width: 22px; height: 22px; border-radius: 7px; flex: none;
+  display: grid; place-items: center; font-size: 12px; font-weight: 600;
+  background: var(--elev); border: 1px solid var(--line2); color: var(--fg2);
+}
+.ok .mark { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+.todo .mark { background: var(--warn-bg); border-color: var(--warn-line); color: var(--warn); }
+
+a.go {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12.5px; font-weight: 500; color: var(--fg); text-decoration: none;
+  padding: 3px 9px; border-radius: 6px;
+  background: var(--elev); border: 1px solid var(--line);
+  transition: border-color 120ms ease, background 120ms ease; white-space: nowrap;
+}
+a.go:hover { border-color: var(--line2); background: var(--hover); }
+p a.go {
+  display: inline; padding: 0; border: 0; background: none; border-radius: 0;
+  font-size: inherit; font-weight: 500;
+  text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line2);
+}
+p a.go:hover { text-decoration-color: var(--fg); background: none; }
+
+.subgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+@media (max-width: 560px) { .subgrid { grid-template-columns: 1fr; } }
+.mini {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 9px;
+  padding: 10px 12px; font-size: 12.5px; color: var(--fg2);
+}
+.mini > b:first-child { display: block; color: var(--fg); font-size: 12.5px; margin-bottom: 4px; }
+.mini b { color: var(--fg); font-weight: 600; }
+
+.cmd {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: var(--bg); border: 1px solid var(--line2); border-radius: 10px;
+  padding: 11px 12px 11px 14px; overflow-x: auto;
+}
+.cmd-line { display: flex; align-items: center; min-width: 0; overflow-x: auto; }
+.prompt { color: var(--fg3); user-select: none; margin-right: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+.cmd code { font-size: 13px; color: var(--fg); white-space: nowrap; }
+.copy-btn {
+  cursor: pointer; border: 1px solid var(--line2); background: var(--elev); color: var(--fg);
+  padding: 5px 11px; border-radius: 7px; font: 12.5px/1.2 inherit; font-weight: 500;
+  transition: all 120ms ease; flex: none;
+}
+.copy-btn:hover { background: var(--accent-solid); color: var(--accent-fg); border-color: transparent; }
+.copy-btn.copied { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-line); }
+
+.desc { margin: 0 0 14px; font-size: 13px; color: var(--fg2); }
+.hint { margin: 10px 0 0; font-size: 12.5px; color: var(--fg2); }
+.foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 18px; padding: 0 4px; font-size: 12px; color: var(--fg3);
+}
+.foot code {
+  background: var(--elev); border: 1px solid var(--line);
+  padding: 1px 5px; border-radius: 4px; font-size: 11.5px; color: var(--fg2);
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="head">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true"><circle cx="16" cy="4" r="1.75" fill="currentColor"/><path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/><path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.5" cy="13" r="1.15" fill="currentColor"/><circle cx="19.5" cy="13" r="1.15" fill="currentColor"/></svg>
+      <div>
+        <h1>clanker-mail</h1>
+        <p class="sub">{{SUBTITLE}}</p>
+      </div>
+    </div>
+    <span class="pill {{STATUS_CLASS}}"><span class="dot"></span>{{STATUS_LABEL}}</span>
+  </header>
+
+  {{SETTINGS_CARD}}
+
+  <section class="card">
+    <div class="card-title">
+      <span>1. Cloudflare Dashboard Setup</span>
+      <span class="card-meta">Required before login</span>
+    </div>
+    <p class="desc">Use <code>AGENT_EMAIL</code>'s <em>exact</em> domain (for <code>claude@agent.example.com</code>, that's <code>agent.example.com</code>, not <code>example.com</code>).</p>
+    <ul>
+      <li>
+        <span class="mark">1</span>
+        <div class="row-main">
+          <div class="row-top"><b>Enable Sending</b> {{LINK_SENDING}}</div>
+          <p><b>Onboard Domain</b> → your agent email's domain, and wait until it shows as verified. A subdomain is onboarded on its own. Sending to arbitrary recipients requires the {{LINK_PLANS}}.</p>
+        </div>
+      </li>
+      <li>
+        <span class="mark">2</span>
+        <div class="row-main">
+          <div class="row-top"><b>Enable Receiving</b> {{LINK_ROUTING}}</div>
+          <div class="subgrid">
+            <div class="mini">
+              <b>Apex domain (<code>claude@example.com</code>)</b>
+              <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → {{WORKER}}.
+            </div>
+            <div class="mini">
+              <b>Subdomain (<code>claude@agent.example.com</code>)</b>
+              Note: catch-all only works on the apex. Add under <b>Settings → Subdomains</b>, enable <b>Subaddressing</b> (for <code>+tag</code>s), then <b>Routing Rules → Create address</b> → <b>Send to a Worker</b> → {{WORKER}}.
+            </div>
+          </div>
+        </div>
+      </li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span>2. Install CLI &amp; Agent Skill</span>
+      <span class="card-meta">Node 18+</span>
+    </div>
+    <div class="cmd">
+      <div class="cmd-line"><span class="prompt">$</span><code id="install-cmd">curl -fsSL {{ORIGIN}}/install | sh</code></div>
+      <button type="button" class="copy-btn" id="copy-btn">Copy</button>
+    </div>
+    <p class="hint">Runs <code>clanker-mail login</code> — approve the machine by emailing a code from your access address. The CLI automatically stays updated with this Worker.</p>
+    <p class="hint">Once installed, run <code>clanker-mail setup-check</code> and reply to the test email to verify sending, receiving, and DMARC trust end-to-end.</p>
+  </section>
+
+  <footer class="foot">
+    <span>Uptime checks: <code>/health</code></span>
+    <span>clanker-mail Worker</span>
+  </footer>
+</main>
+<script>
+const btn = document.getElementById("copy-btn");
+const cmd = document.getElementById("install-cmd");
+if (btn && cmd && navigator.clipboard) {
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(cmd.textContent || "");
+      btn.textContent = "Copied";
+      btn.classList.add("copied");
+      setTimeout(() => { btn.textContent = "Copy"; btn.classList.remove("copied"); }, 1400);
+    } catch {}
+  });
+}
+</script>
+</body>
+</html>

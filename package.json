@@ -1,9 +1,10 @@
 {
   "name": "clanker-mail",
   "version": "1.0.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "An email address for agents: a Cloudflare Worker that receives and sends mail, plus the clanker-mail CLI and a Claude Code skill.",
+  "description": "An email address for AI agents: a Cloudflare Worker that receives and sends mail, plus the clanker-mail CLI, agent skill, and local web UI.",
   "cloudflare": {
     "label": "clanker-mail",
     "products": [

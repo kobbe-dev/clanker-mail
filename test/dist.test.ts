@@ -65,6 +65,7 @@ describe("setup page", () => {
     expect(html).toContain("Set the <code>AGENT_EMAIL</code> secret");
     expect(html).toContain("Email Routing");
     expect(html).toContain("Onboard Domain");
+    expect(html).not.toMatch(/\{\{[A-Z_]+\}\}/);
   });
 
   it("marks configured steps done and never prints settings", async () => {

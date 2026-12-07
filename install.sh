@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install the clanker-mail CLI and the Claude Code email skill.
+# Install the clanker-mail CLI and agent email skill.
 #
-# From your Worker (recommended: the CLI then keeps itself in step with the Worker):
+# From your Worker (recommended: the CLI automatically stays updated with the Worker):
 #   curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 # From GitHub:
 #   curl -fsSL https://raw.githubusercontent.com/tordrt/clanker-mail/main/install.sh | sh

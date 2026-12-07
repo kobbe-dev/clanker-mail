@@ -7,7 +7,7 @@
   clanker-mail
 </h1>
 
-Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, a Claude Code skill, or a local web UI.
+Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, an agent skill (Claude Code, Codex, etc.), or a local web UI.
 
 Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable Object + R2 for attachments).
 
@@ -16,6 +16,8 @@ Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable O
 ---
 
 ## Quick Start
+
+> **Requires:** a Cloudflare account with a domain on Cloudflare. Sending to arbitrary recipients requires the $5/mo Workers Paid plan (the Free plan can receive mail and send to verified addresses).
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail)
 
@@ -65,7 +67,7 @@ clanker-mail setup-check
 
 ## What You Get
 
-### CLI & Claude Code Skill
+### CLI & Agent Skill
 
 ```bash
 clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
