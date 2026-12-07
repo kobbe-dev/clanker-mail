@@ -1147,7 +1147,10 @@ test("login: a Worker that offers max_wait_ms holds the poll open and logs in th
     "POST /pair/start": () => ((approveAt = Date.now() + 400), [200, { ...START, interval_ms: 5000, max_wait_ms: 60_000 }]),
     "POST /pair/poll": async (r) => {
       // Hold until "approved", as the Worker does with wait_ms.
-      if (r.body.wait_ms) await new Promise((res) => setTimeout(res, Math.max(0, approveAt - Date.now())));
+      if (r.body.wait_ms) {
+        await new Promise((res) => setTimeout(res, Math.max(0, approveAt - Date.now())));
+        return [200, APPROVED];
+      }
       return Date.now() >= approveAt ? [200, APPROVED] : [200, { status: "pending" }];
     },
   }, async ({ w, go, readCfg }) => {
