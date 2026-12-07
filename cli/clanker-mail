@@ -144,6 +144,24 @@ function writeConfigFile(c) {
 
 const DEVICE_PREFIX = "cm_";
 
+function isLoopbackHostname(h) {
+  const s = h.replace(/^\[|\]$/g, "").toLowerCase();
+  return s === "localhost" || s === "127.0.0.1" || s === "::1";
+}
+
+function validateWorkerUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  let u;
+  try { u = new URL(trimmed); } catch { die(`not a URL: ${raw}`); }
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopbackHostname(u.hostname))) {
+    die(`Worker URL must use https:// (got ${trimmed}); http:// is only allowed for localhost`);
+  }
+  if (u.username || u.password || u.search || u.hash) {
+    die(`Worker URL must not contain credentials, query, or fragment (got ${trimmed})`);
+  }
+  return u.origin + u.pathname.replace(/\/+$/, "");
+}
+
 function config() {
   let url = process.env.CLANKER_MAIL_URL;
   let token = process.env.CLANKER_MAIL_TOKEN;
@@ -156,7 +174,7 @@ function config() {
   if (!url || !token) {
     die(`not configured: run \`clanker-mail login${url ? "" : " --url https://<your worker>"}\` (or set CLANKER_MAIL_URL and CLANKER_MAIL_TOKEN)`, 2);
   }
-  return { url: url.replace(/\/+$/, ""), token, source };
+  return { url: validateWorkerUrl(url), token, source };
 }
 
 /** soft: throw HTTP errors instead of exiting; softNetwork: network errors too. timeoutMs: give up after that long. */
@@ -1607,9 +1625,9 @@ async function loggedIn(url, d, how) {
 
 async function login(opts) {
   const saved = readConfigFile();
-  const url = String((typeof opts.url === "string" && opts.url) || process.env.CLANKER_MAIL_URL || saved.url || "").trim().replace(/\/+$/, "");
-  if (!url) die("usage: clanker-mail login --url https://clanker-mail.<subdomain>.workers.dev");
-  if (!/^https?:\/\/[^\s/]+/.test(url)) die(`not a URL: ${url}`);
+  const rawUrl = String((typeof opts.url === "string" && opts.url) || process.env.CLANKER_MAIL_URL || saved.url || "").trim();
+  if (!rawUrl) die("usage: clanker-mail login --url https://clanker-mail.<subdomain>.workers.dev");
+  const url = validateWorkerUrl(rawUrl);
   const name = clean(opts.name ?? os.hostname()).trim().slice(0, 64) || "device";
   const sameWorker = saved.url && saved.url.replace(/\/+$/, "") === url;
 

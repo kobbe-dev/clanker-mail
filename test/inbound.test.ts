@@ -34,6 +34,40 @@ describe("inbound", () => {
     expect(JSON.parse(r.auth).dmarc).toBe("none");
   });
 
+  it("rejects spoofed authserv-id prefixes and dmarc=pass smuggled in earlier properties, quotes, or comments", async () => {
+    const cases = [
+      "mx.cloudflare.net.evil.com; dmarc=pass header.from=example.org",
+      "mx.cloudflare.net; dkim=pass header.d=evil.com; spf=pass smtp.mailfrom=dmarc=pass@evil.com; dmarc=fail header.from=example.org",
+      'mx.cloudflare.net; spf=pass smtp.mailfrom="a; dmarc=pass"@evil.com; dmarc=fail header.from=example.org',
+      'mx.cloudflare.net; spf=pass smtp.mailfrom="a\\"; dmarc=pass"@evil.com; dmarc=fail header.from=example.org',
+      "mx.cloudflare.net; (outer (inner; dmarc=pass)) dmarc=fail header.from=example.org",
+      "mx.cloudflare.net; dmarc=none header.from=example.org; dmarc=pass",
+      "mx.cloudflare.net; dmarc=pass.evil header.from=example.org",
+    ];
+    for (const header of cases) {
+      await clearDb(env);
+      await deliver(env, eml({ from: "boss@example.org", authHeaders: [header] }));
+      const r = await latest(env);
+      expect(r.trusted, header).toBe(0);
+      expect(JSON.parse(r.auth).dmarc, header).not.toBe("pass");
+    }
+  });
+
+  it("parses valid RFC 8601 Authentication-Results with versions and comments", async () => {
+    await deliver(
+      env,
+      eml({
+        from: "boss@example.org",
+        authHeaders: [
+          "mx.cloudflare.net 1; dkim/1=pass (2048-bit key) header.d=example.org; spf=pass (ok) smtp.mailfrom=example.org; dmarc/1=pass (p=reject sp=reject) header.from=example.org",
+        ],
+      }),
+    );
+    const r = await latest(env);
+    expect(r.trusted).toBe(1);
+    expect(JSON.parse(r.auth)).toEqual({ spf: "pass", dkim: "pass", dmarc: "pass" });
+  });
+
   it("dedupes redelivery by Message-ID + envelope recipient", async () => {
     const raw = eml({ messageId: "same@example.net" });
     await deliver(env, raw);

@@ -1257,6 +1257,30 @@ test("login --token with a wrong token fails and keeps the config", () =>
     assert.equal(readCfg().token, "cm_keepme");
   }));
 
+test("rejects plaintext http:// Worker URLs for non-loopback hosts and malformed Worker URLs", () =>
+  withAuthWorker({}, async ({ go, writeCfg }) => {
+    for (const bad of ["http://worker.example.com", "http://localhost.evil.com", "http://localhost@evil.com"]) {
+      const r = await go(["login", "--url", bad]);
+      assert.equal(r.code, 1, bad);
+      assert.match(r.err, /must use https:\/\//, bad);
+    }
+
+    for (const bad of ["https://user:pass@worker.example.com", "https://worker.example.com?a=1", "https://worker.example.com#x"]) {
+      const r = await go(["login", "--url", bad]);
+      assert.equal(r.code, 1, bad);
+      assert.match(r.err, /must not contain credentials, query, or fragment/, bad);
+    }
+
+    writeCfg({ url: "http://worker.example.com", token: "cm_devtoken" });
+    const b = await go(["status"]);
+    assert.equal(b.code, 1);
+    assert.match(b.err, /must use https:\/\//);
+
+    const c = await go(["status"], { env: { CLANKER_MAIL_URL: "http://worker.example.com", CLANKER_MAIL_TOKEN: "cm_devtoken" } });
+    assert.equal(c.code, 1);
+    assert.match(c.err, /must use https:\/\//);
+  }));
+
 test("logout revokes this device and removes its token, keeping the URL", () =>
   withAuthWorker({ "DELETE /api/devices/self": [200, { revoked: "dev2345678", self: true }] }, async ({ w, go, readCfg, writeCfg }) => {
     writeCfg({ url: w.url, token: "cm_devtoken", device_id: "dev2345678", device_name: "box" });

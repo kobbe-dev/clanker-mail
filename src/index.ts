@@ -214,24 +214,76 @@ function snippetOf(text: string): string {
 }
 
 /**
+ * Strip RFC 5322 comments `( ... )` and quoted strings `"..."` from an Authentication-Results value
+ * so semicolons or `dmarc=pass` inside sender-controlled properties/comments cannot forge a clause.
+ */
+function stripAuthHeaderCommentsAndQuotes(s: string): string {
+  let out = "";
+  let inQuote = false;
+  let commentDepth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inQuote) {
+      if (c === "\\") {
+        i++;
+      } else if (c === '"') {
+        inQuote = false;
+      }
+      continue;
+    }
+    if (commentDepth > 0) {
+      if (c === "\\") {
+        i++;
+      } else if (c === "(") {
+        commentDepth++;
+      } else if (c === ")") {
+        commentDepth--;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inQuote = true;
+      out += " ";
+    } else if (c === "(") {
+      commentDepth = 1;
+      out += " ";
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/**
  * Per Cloudflare docs: only the FIRST Authentication-Results header, and only if its
  * authserv-id is mx.cloudflare.net, can be trusted. Anything else may be sender-forged.
  */
 function authResults(parsed: Email): { spf: string; dkim: string; dmarc: string } {
   const none = { spf: "none", dkim: "none", dmarc: "none" };
   const first = parsed.headers.find((h) => h.key === "authentication-results");
-  if (!first || !/^\s*mx\.cloudflare\.net\b/i.test(first.value)) return none;
-  const get = (k: string) => first.value.match(new RegExp(`\\b${k}=(\\w+)`, "i"))?.[1]?.toLowerCase() ?? "none";
-  return { spf: get("spf"), dkim: get("dkim"), dmarc: get("dmarc") };
+  if (!first) return none;
+  const clauses = stripAuthHeaderCommentsAndQuotes(first.value).split(";");
+  if (!/^\s*mx\.cloudflare\.net(?:\s+\d+)?\s*$/i.test(clauses[0] ?? "")) return none;
+  const seen: Partial<Record<"spf" | "dkim" | "dmarc", string>> = {};
+  for (const clause of clauses.slice(1)) {
+    const m = clause.match(/^\s*(spf|dkim|dmarc)(?:\/\d+)?\s*=\s*([a-z0-9_-]+)(?=\s|$)/i);
+    if (!m) continue;
+    const key = m[1].toLowerCase() as "spf" | "dkim" | "dmarc";
+    if (!(key in seen)) seen[key] = m[2].toLowerCase();
+  }
+  return { spf: seen.spf ?? "none", dkim: seen.dkim ?? "none", dmarc: seen.dmarc ?? "none" };
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
+async function timingSafeEqual(a: string, b: string): Promise<boolean> {
   const enc = new TextEncoder();
-  const x = enc.encode(a);
-  const y = enc.encode(b);
-  if (x.length !== y.length) return false;
+  const [x, y] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const bx = new Uint8Array(x);
+  const by = new Uint8Array(y);
   let diff = 0;
-  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  for (let i = 0; i < bx.length; i++) diff |= bx[i] ^ by[i];
   return diff === 0;
 }
 
@@ -1316,7 +1368,7 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
   const header = req.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const admin = env.API_TOKEN ?? "";
-  if (token && admin && timingSafeEqual(token, admin)) {
+  if (token && admin && (await timingSafeEqual(token, admin))) {
     if (tokenUsable(env)) return { kind: "admin" };
     // Only someone holding the (weak) token learns this.
     return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
