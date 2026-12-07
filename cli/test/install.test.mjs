@@ -22,7 +22,7 @@ function startMockWorker() {
         res.end("#!/usr/bin/env node\nif (process.argv[2] === 'login') process.exit(1);\nconsole.log('mock-cli');\n");
       } else if (req.url === "/skill") {
         res.writeHead(200, { "content-type": "text/markdown" });
-        res.end("---\nname: email\n---\n");
+        res.end("---\nname: clanker-mail\n---\n");
       } else {
         res.writeHead(404);
         res.end("not found");
@@ -133,6 +133,39 @@ test("install.sh rejects invalid URLs, non-local http URLs, and dangling symlink
     assert.match(rSym.stdout + rSym.stderr, /clanker-mail login --url https:\/\/clanker-mail\.example\.workers\.dev\//);
     assert.equal(fs.existsSync(target), false);
     assert.equal(fs.lstatSync(cfgFile).isSymbolicLink(), true);
+  } finally {
+    await w1.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install.sh installs skill to skills/clanker-mail and cleans up legacy clanker-mail skills/email", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cm-install-skill-"));
+  const w1 = await startMockWorker();
+  try {
+    const baseEnv = {
+      ...process.env,
+      HOME: tmp,
+      XDG_CONFIG_HOME: path.join(tmp, "xdg"),
+      CLANKER_MAIL_BIN_DIR: path.join(tmp, "bin"),
+    };
+    delete baseEnv.CLANKER_MAIL_SKILL_DIR;
+    delete baseEnv.CLANKER_MAIL_URL;
+    delete baseEnv.CLANKER_MAIL_TOKEN;
+
+    const claudeOld = path.join(tmp, ".claude", "skills", "email", "SKILL.md");
+    const agentsOld = path.join(tmp, ".agents", "skills", "email", "SKILL.md");
+    fs.mkdirSync(path.dirname(claudeOld), { recursive: true });
+    fs.mkdirSync(path.dirname(agentsOld), { recursive: true });
+    fs.writeFileSync(claudeOld, "---\nname: email\ndescription: via the `clanker-mail` CLI\n---\n");
+    fs.writeFileSync(agentsOld, "---\nname: email\ndescription: personal Gmail, not clanker-mail\n---\n");
+
+    const r = await runInstall(`curl -fsSL ${w1.origin}/install | sh`, baseEnv);
+    assert.match(r.stdout, /~\/\.claude\/skills\/clanker-mail \+ ~\/\.agents\/skills\/clanker-mail/);
+    assert.equal(fs.readFileSync(path.join(tmp, ".claude", "skills", "clanker-mail", "SKILL.md"), "utf8"), "---\nname: clanker-mail\n---\n");
+    assert.equal(fs.readFileSync(path.join(tmp, ".agents", "skills", "clanker-mail", "SKILL.md"), "utf8"), "---\nname: clanker-mail\n---\n");
+    assert.equal(fs.existsSync(path.dirname(claudeOld)), false, "legacy clanker-mail email skill dir removed");
+    assert.equal(fs.readFileSync(agentsOld, "utf8"), "---\nname: email\ndescription: personal Gmail, not clanker-mail\n---\n");
   } finally {
     await w1.close();
     fs.rmSync(tmp, { recursive: true, force: true });

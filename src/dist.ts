@@ -2,7 +2,7 @@
 // so a machine's CLI can update itself to exactly match the deployed Worker.
 import CLI_SRC from "../cli/clanker-mail";
 import UI_HTML from "../cli/ui.html";
-import SKILL from "../skill/email/SKILL.md";
+import SKILL from "../skill/clanker-mail/SKILL.md";
 import INSTALL from "../install.sh";
 import SETUP_HTML from "./setup.html";
 

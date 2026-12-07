@@ -172,7 +172,7 @@ function config() {
     token ||= c.token;
   }
   if (!url || !token) {
-    die(`not configured: run \`clanker-mail login${url ? "" : " --url https://<your worker>"}\` (or set CLANKER_MAIL_URL and CLANKER_MAIL_TOKEN)`, 2);
+    die(`not configured: run \`clanker-mail login${url ? "" : " --url https://<your worker>"}\` (approve by emailing a code from a trusted address; don't use the admin token)`, 2);
   }
   return { url: validateWorkerUrl(url), token, source };
 }
@@ -205,8 +205,8 @@ async function api(method, p, body, { raw = false, soft = false, softNetwork = f
       msg = `${data.error}${data.code ? ` [${data.code}]` : ""} (HTTP ${res.status})`;
     } catch {}
     if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
-      ? ": this machine's token was revoked or is unknown; run `clanker-mail login` to pair it again"
-      : ": run `clanker-mail login` to pair this machine";
+      ? ": this machine's token was revoked or is unknown; run `clanker-mail login` to pair it again (approve by emailing a code from a trusted address; don't use the admin token)"
+      : ": run `clanker-mail login` to pair this machine (approve by emailing a code from a trusted address; don't use the admin token)";
     if (soft) throw Object.assign(new Error(msg), { status: res.status, data });
     die(msg);
   }
@@ -218,32 +218,55 @@ async function api(method, p, body, { raw = false, soft = false, softNetwork = f
 
 const shortHash = (buf) => crypto.createHash("sha256").update(buf).digest("hex").slice(0, 12);
 const SELF = fileURLToPath(import.meta.url);
+const DEFAULT_SKILL_ROOTS = () => [
+  path.join(os.homedir(), ".claude", "skills"),
+  path.join(os.homedir(), ".agents", "skills"),
+];
 const skillFiles = () =>
   process.env.CLANKER_MAIL_SKILL_DIR
     ? [path.join(process.env.CLANKER_MAIL_SKILL_DIR, "SKILL.md")]
-    : [
-        path.join(os.homedir(), ".claude", "skills", "email", "SKILL.md"),
-        path.join(os.homedir(), ".agents", "skills", "email", "SKILL.md"),
-      ];
+    : DEFAULT_SKILL_ROOTS().map((r) => path.join(r, "clanker-mail", "SKILL.md"));
 
 const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 /**
  * Only plain installed copies are updated. Skipped: the path as installed (`linkPath`: the command as
  * run, or the configured skill path) or its folder is a symlink; the real file is inside a clone of this
- * repo (a root holding .git, cli/clanker-mail and skill/email/SKILL.md), so it is source; or the folder is read-only.
+ * repo (a root holding .git, cli/clanker-mail and skill/clanker-mail/SKILL.md), so it is source; or the folder is read-only.
  */
 function updatable(file, linkPath, depth) {
   if (!fs.existsSync(file) || isLink(linkPath) || isLink(path.dirname(linkPath))) return false;
   const real = fs.realpathSync(file);
   let root = path.dirname(real);
   for (let i = 1; i < depth; i++) root = path.dirname(root);
-  if (["/.git", "/cli/clanker-mail", "/skill/email/SKILL.md"].every((f) => fs.existsSync(root + f))) return false;
+  if (["/.git", "/cli/clanker-mail", "/skill/clanker-mail/SKILL.md"].every((f) => fs.existsSync(root + f))) return false;
   try {
     fs.accessSync(path.dirname(real), fs.constants.W_OK);
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Migrate legacy ~/.{claude,agents}/skills/email/SKILL.md (if it's ours) to skills/clanker-mail/SKILL.md. */
+function migrateLegacySkills() {
+  if (process.env.CLANKER_MAIL_SKILL_DIR) return;
+  for (const root of DEFAULT_SKILL_ROOTS()) {
+    try {
+      const oldDir = path.join(root, "email");
+      const oldFile = path.join(oldDir, "SKILL.md");
+      if (!updatable(oldFile, oldFile, 3)) continue;
+      if (!/via the `clanker-mail` CLI|# Your email \(`clanker-mail`\)/.test(fs.readFileSync(oldFile, "utf8"))) continue;
+      const newDir = path.join(root, "clanker-mail");
+      const newFile = path.join(newDir, "SKILL.md");
+      if (!fs.existsSync(newFile) && !isLink(newDir) && !isLink(newFile)) {
+        fs.mkdirSync(newDir, { recursive: true });
+        fs.renameSync(oldFile, newFile);
+      } else if (fs.existsSync(newFile)) {
+        fs.unlinkSync(oldFile);
+      }
+      try { fs.rmdirSync(oldDir); } catch {}
+    } catch {}
   }
 }
 
@@ -257,6 +280,7 @@ const noUpdate = () => /^(1|true|yes)$/i.test(process.env.CLANKER_MAIL_NO_UPDATE
 async function selfUpdate(base, headers) {
   if (updateChecked || noUpdate()) return;
   updateChecked = true;
+  migrateLegacySkills();
   const targets = [
     { name: "clanker-mail", file: SELF, linkPath: path.resolve(process.argv[1] ?? SELF), depth: 2, want: headers.get("x-clanker-mail-cli"), route: "/cli", mode: 0o755, check: (t) => t.startsWith("#!/usr/bin/env node") },
     ...skillFiles().map((f) => ({

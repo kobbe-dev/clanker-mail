@@ -14,7 +14,7 @@ describe("bundled CLI, skill and installer", () => {
     expect(CLI.startsWith("#!/usr/bin/env node")).toBe(true);
     expect(CLI).not.toContain('"__CLANKER_MAIL_UI_HTML__"');
     expect(CLI).toContain("<!doctype html>");
-    expect(SKILL).toMatch(/^---\nname: email\n/);
+    expect(SKILL).toMatch(/^---\nname: clanker-mail\n/);
   });
 
   it("serves /cli and /skill without auth, with their versions", async () => {

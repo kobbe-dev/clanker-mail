@@ -6,10 +6,10 @@
 
 - `src/index.ts` — Worker HTTP API, inbound `email()`, outbound `env.EMAIL.send()`, and scheduled trash purge.
 - `src/mailbox.ts` — `Mailbox` SQLite Durable Object, schema/migrations, `Db` wrapper, and long-polling `waitFor`.
-- `src/dist.ts` — Bundles `cli/clanker-mail` (inlining `cli/ui.html`), `skill/email/SKILL.md`, and `install.sh` as text modules (`wrangler.jsonc` `rules`) for self-updating assets.
+- `src/dist.ts` — Bundles `cli/clanker-mail` (inlining `cli/ui.html`), `skill/clanker-mail/SKILL.md`, and `install.sh` as text modules (`wrangler.jsonc` `rules`) for self-updating assets.
 - `cli/clanker-mail` — Single-file, zero-dependency Node 18+ CLI and local proxy for `clanker-mail ui`.
 - `cli/ui.html` — Single-file local web UI.
-- `skill/email/SKILL.md` — Bundled agent skill.
+- `skill/clanker-mail/SKILL.md` — Bundled agent skill.
 - `install.sh` — Installer script served at `GET /install`.
 - `test/` — Worker tests (Vitest + Miniflare DO/R2, sequential via `fileParallelism: false`).
 - `cli/test/` — CLI & installer tests (`node:test` against a fake Worker).

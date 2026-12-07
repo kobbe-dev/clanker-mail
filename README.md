@@ -55,7 +55,7 @@ Needs Node 18+. Replace with your Worker's URL:
 curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 ```
 
-This installs `clanker-mail` to `~/.local/bin` and the email skill to `~/.claude/skills/email` and `~/.agents/skills/email`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
+This installs `clanker-mail` to `~/.local/bin` and the `clanker-mail` skill to `~/.claude/skills/clanker-mail` and `~/.agents/skills/clanker-mail`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
 
 Finally, verify everything works end-to-end:
 

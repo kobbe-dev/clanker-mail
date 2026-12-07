@@ -530,7 +530,7 @@ test("wait: an older Worker without the wait feature is polled, without wait_ms"
 
 // ------------------------------------------------------------ self-update
 
-/** An installed copy (outside any git checkout): bin/clanker-mail and skills/email/SKILL.md in a temp dir. */
+/** An installed copy (outside any git checkout): bin/clanker-mail and skills/clanker-mail/SKILL.md in a temp dir. */
 function installCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-install-"));
   fs.mkdirSync(path.join(dir, "bin"));
@@ -539,12 +539,12 @@ function installCopy() {
   const skill = path.join(dir, "skill", "SKILL.md");
   fs.copyFileSync(CLI, cli);
   fs.chmodSync(cli, 0o755);
-  fs.writeFileSync(skill, "---\nname: email\n---\nold skill\n");
+  fs.writeFileSync(skill, "---\nname: clanker-mail\n---\nold skill\n");
   return { dir, cli, skill, env: { CLANKER_MAIL_SKILL_DIR: path.join(dir, "skill") }, cleanup: () => fs.rmSync(dir, { recursive: true }) };
 }
 
 const NEW_CLI = fs.readFileSync(CLI, "utf8") + "\n// next version\n";
-const NEW_SKILL = "---\nname: email\n---\nnew skill\n";
+const NEW_SKILL = "---\nname: clanker-mail\n---\nnew skill\n";
 
 test("self-update: an installed CLI and skill follow the Worker's versions", async () => {
   const inst = installCopy();
@@ -590,14 +590,14 @@ test("self-update: never writes through a skill dir symlinked into a clone", asy
   try {
     const clone = path.join(inst.dir, "clone");
     fs.mkdirSync(path.join(clone, ".git"), { recursive: true });
-    fs.mkdirSync(path.join(clone, "skill", "email"), { recursive: true });
-    const source = path.join(clone, "skill", "email", "SKILL.md");
-    fs.writeFileSync(source, "---\nname: email\n---\nsource\n");
-    fs.symlinkSync(path.join(clone, "skill", "email"), path.join(inst.dir, "linked"));
+    fs.mkdirSync(path.join(clone, "skill", "clanker-mail"), { recursive: true });
+    const source = path.join(clone, "skill", "clanker-mail", "SKILL.md");
+    fs.writeFileSync(source, "---\nname: clanker-mail\n---\nsource\n");
+    fs.symlinkSync(path.join(clone, "skill", "clanker-mail"), path.join(inst.dir, "linked"));
     await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
       const { code } = await run(w, ["status"], { cli: inst.cli, env: { CLANKER_MAIL_SKILL_DIR: path.join(inst.dir, "linked") } });
       assert.equal(code, 0);
-      assert.equal(fs.readFileSync(source, "utf8"), "---\nname: email\n---\nsource\n");
+      assert.equal(fs.readFileSync(source, "utf8"), "---\nname: clanker-mail\n---\nsource\n");
       assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI, "the installed CLI still updates");
     });
   } finally {
@@ -636,6 +636,47 @@ test("self-update: off with CLANKER_MAIL_NO_UPDATE, and never touches a git chec
       assert.equal(dev.code, 0);
       assert.equal(fs.readFileSync(CLI, "utf8"), repoCli);
       assert.ok(!w.reqs.some((r) => r.path === "/cli"), "nothing downloaded");
+    });
+  } finally {
+    inst.cleanup();
+  }
+});
+
+test("self-update: migrates legacy skills/email to skills/clanker-mail without touching unrelated or symlinked skills", async () => {
+  const inst = installCopy();
+  try {
+    const home = path.join(inst.dir, "home");
+    const claudeOld = path.join(home, ".claude", "skills", "email", "SKILL.md");
+    const agentsOld = path.join(home, ".agents", "skills", "email", "SKILL.md");
+    fs.mkdirSync(path.dirname(claudeOld), { recursive: true });
+    fs.mkdirSync(path.dirname(agentsOld), { recursive: true });
+    fs.writeFileSync(claudeOld, "---\nname: email\ndescription: via the `clanker-mail` CLI\n---\nold\n");
+    fs.writeFileSync(agentsOld, "---\nname: email\ndescription: personal Gmail, not clanker-mail\n---\ncustom\n");
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      const { code } = await run(w, ["status"], { cli: inst.cli, env: { HOME: home, CLANKER_MAIL_SKILL_DIR: "" } });
+      assert.equal(code, 0);
+      assert.equal(fs.existsSync(path.dirname(claudeOld)), false, "legacy clanker-mail dir removed");
+      assert.equal(fs.readFileSync(path.join(home, ".claude", "skills", "clanker-mail", "SKILL.md"), "utf8"), NEW_SKILL);
+      assert.equal(fs.readFileSync(agentsOld, "utf8"), "---\nname: email\ndescription: personal Gmail, not clanker-mail\n---\ncustom\n");
+      assert.equal(fs.existsSync(path.join(home, ".agents", "skills", "clanker-mail", "SKILL.md")), false);
+
+      // When both old and new already exist, legacy copy is removed without clobbering new.
+      fs.mkdirSync(path.dirname(claudeOld), { recursive: true });
+      fs.writeFileSync(claudeOld, "---\nname: email\n---\n# Your email (`clanker-mail`)\n");
+      const r2 = await run(w, ["status"], { cli: inst.cli, env: { HOME: home, CLANKER_MAIL_SKILL_DIR: "" } });
+      assert.equal(r2.code, 0);
+      assert.equal(fs.existsSync(path.dirname(claudeOld)), false, "duplicate legacy dir cleaned up");
+      assert.equal(fs.readFileSync(path.join(home, ".claude", "skills", "clanker-mail", "SKILL.md"), "utf8"), NEW_SKILL);
+
+      // Symlinked legacy dir is left untouched.
+      const target = path.join(inst.dir, "sym-target");
+      fs.mkdirSync(target, { recursive: true });
+      fs.writeFileSync(path.join(target, "SKILL.md"), "---\nname: email\ndescription: via the `clanker-mail` CLI\n---\n");
+      fs.symlinkSync(target, path.dirname(claudeOld));
+      const r3 = await run(w, ["status"], { cli: inst.cli, env: { HOME: home, CLANKER_MAIL_SKILL_DIR: "" } });
+      assert.equal(r3.code, 0);
+      assert.equal(fs.lstatSync(path.dirname(claudeOld)).isSymbolicLink(), true);
+      assert.equal(fs.existsSync(path.join(target, "SKILL.md")), true);
     });
   } finally {
     inst.cleanup();

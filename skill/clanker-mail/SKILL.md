@@ -1,14 +1,11 @@
 ---
-name: email
+name: clanker-mail
 description: Your own email address, via the `clanker-mail` CLI (a Cloudflare Worker inbox). Use when the user asks you to email someone, send/reply to/forward a message, check "your inbox" / "your email", wait for a reply, or when a task needs a working inbox — signups, verification codes, magic links, receiving or sending files. Not for the user's personal Gmail/Outlook.
 ---
 
 # Your email (`clanker-mail`)
 
 Start with `clanker-mail status`: it prints your address, unread count and send quota.
-- `command not found`: the CLI isn't installed. Tell the user.
-- "not configured", or a 401: this machine isn't logged in. Ask the user to run `! clanker-mail login --url <their Worker URL>` themselves. **They** approve it by emailing a code from their own address. Never send that email yourself, and never ask for the admin token.
-- Mail isn't going out or arriving: ask the user to run `! clanker-mail setup-check` (they have to reply to a test mail).
 
 ## Commands
 

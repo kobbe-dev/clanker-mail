@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the clanker-mail CLI and agent email skill.
+# Install the clanker-mail CLI and agent skill.
 #
 # From your Worker (recommended: the CLI automatically stays updated with the Worker):
 #   curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
@@ -8,7 +8,7 @@
 #
 # Env: CLANKER_MAIL_URL + CLANKER_MAIL_TOKEN (skip logging in),
 #      CLANKER_MAIL_BIN_DIR (default ~/.local/bin),
-#      CLANKER_MAIL_SKILL_DIR (default: both ~/.claude/skills/email and ~/.agents/skills/email).
+#      CLANKER_MAIL_SKILL_DIR (default: both ~/.claude/skills/clanker-mail and ~/.agents/skills/clanker-mail).
 #      GitHub source only: CLANKER_MAIL_REPO (default tordrt/clanker-mail), CLANKER_MAIL_REF (default main).
 # If this machine isn't logged in yet, runs `clanker-mail login`: you approve the machine by emailing a code
 # from one of your trusted addresses, and it writes ~/.config/clanker-mail/config.json (mode 600) with a
@@ -31,7 +31,7 @@ if [ -n "$worker" ]; then
   cli_url="$worker/cli" skill_url="$worker/skill" source="$worker"
 else
   cli_url="https://raw.githubusercontent.com/$repo/$ref/cli/clanker-mail"
-  skill_url="https://raw.githubusercontent.com/$repo/$ref/skill/email/SKILL.md"
+  skill_url="https://raw.githubusercontent.com/$repo/$ref/skill/clanker-mail/SKILL.md"
   source="$repo@$ref"
 fi
 
@@ -60,13 +60,20 @@ install_skill() {
   mkdir -p "$1"
   install -m 644 "$tmp/SKILL.md" "$1/SKILL.md"
 }
+remove_legacy_skill() {
+  [ ! -L "$1" ] && [ -f "$1/SKILL.md" ] && [ ! -L "$1/SKILL.md" ] && grep -qE 'via the `clanker-mail` CLI|# Your email \(`clanker-mail`\)' "$1/SKILL.md" 2>/dev/null || return 0
+  rm -f "$1/SKILL.md" 2>/dev/null || true
+  rmdir "$1" 2>/dev/null || true
+}
 if [ -n "${CLANKER_MAIL_SKILL_DIR:-}" ]; then
   install_skill "$CLANKER_MAIL_SKILL_DIR"
   echo "Installed $bin_dir/clanker-mail and $CLANKER_MAIL_SKILL_DIR/SKILL.md (from $source)"
 else
-  install_skill "$HOME/.claude/skills/email"
-  install_skill "$HOME/.agents/skills/email"
-  echo "Installed $bin_dir/clanker-mail and skill in ~/.claude/skills/email + ~/.agents/skills/email (from $source)"
+  install_skill "$HOME/.claude/skills/clanker-mail"
+  install_skill "$HOME/.agents/skills/clanker-mail"
+  remove_legacy_skill "$HOME/.claude/skills/email"
+  remove_legacy_skill "$HOME/.agents/skills/email"
+  echo "Installed $bin_dir/clanker-mail and skill in ~/.claude/skills/clanker-mail + ~/.agents/skills/clanker-mail (from $source)"
 fi
 
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Note: $bin_dir is not on your PATH. Add it to your shell profile." ;; esac
