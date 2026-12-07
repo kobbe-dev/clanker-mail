@@ -5,5 +5,5 @@ ACCESS_EMAILS=
 
 # Wrangler only loads .dev.vars keys declared in wrangler.jsonc (AGENT_EMAIL, ACCESS_EMAILS).
 # To set optional vars locally (API_TOKEN, FROM_NAME, ALLOWED_RECIPIENTS, DAILY_SEND_LIMIT,
-# ALLOWED_ATTACHMENT_EXT, BLOCKED_ATTACHMENT_EXT, FORWARD_TO), pass them via --var:
+# ALLOWED_ATTACHMENT_EXT, BLOCKED_ATTACHMENT_EXT, FORWARD_TO, WEBHOOK_URL, WEBHOOK_SECRET), pass them via --var:
 #   npx wrangler dev --var API_TOKEN:devtoken-devtoken --var DAILY_SEND_LIMIT:50

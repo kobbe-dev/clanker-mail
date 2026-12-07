@@ -2,6 +2,19 @@ import PostalMime, { addressParser, type Address, type Email } from "postal-mime
 import pkg from "../package.json";
 import { CLI, DASHBOARD, SKILL, bundleVersions, installScript, setupPage } from "./dist";
 import { Db, MAX_WAIT_MS, type Mailbox } from "./mailbox";
+import {
+  ALLOWED_WEBHOOK_EVENTS,
+  DEFAULT_WEBHOOK_EVENTS,
+  decodeStandardSecret,
+  deliverToTarget,
+  deliverToTargets,
+  deliverWebhook,
+  parseWebhookUrl,
+  webhookSecret,
+  webhookText,
+  webhookUrl,
+  type WebhookTarget,
+} from "./webhook";
 
 export { Mailbox } from "./mailbox";
 
@@ -19,6 +32,10 @@ export interface Env {
   FORWARD_TO?: string;
   ALLOWED_ATTACHMENT_EXT?: string;
   BLOCKED_ATTACHMENT_EXT?: string;
+  /** Optional HTTPS URL for outbound webhook notifications. */
+  WEBHOOK_URL?: string;
+  /** Optional signing secret for outbound webhooks (use `whsec_<base64>` for Standard Webhooks). */
+  WEBHOOK_SECRET?: string;
 }
 
 const db = (env: Env) => Db.of(env.MAILBOX);
@@ -28,9 +45,23 @@ const MAX_DRAFT_HTML = 500_000;
 const MAX_DRAFT_SUBJECT = 1_000;
 const LIST_COLUMNS = `id, direction, thread_id, from_addr, from_name, to_addrs, cc_addrs, subject, snippet,
   date, created_at, is_read, archived, trusted, attachments, deleted_at, forwarded_from, envelope_to`;
-const API_VERSION = 6;
+const API_VERSION = 7;
 // "wait": GET /api/messages takes wait_ms (held open until a match lands), and /pair/poll does too.
-const FEATURES = ["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait", "drafts"];
+const FEATURES = [
+  "filters",
+  "cursor",
+  "attachments",
+  "forward",
+  "trash",
+  "bulk",
+  "addresses",
+  "devices",
+  "setup-check",
+  "wait",
+  "drafts",
+  "webhooks",
+  "scopes",
+];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
 const MAX_ATTACH_BYTES = 18 * 1024 * 1024;
@@ -337,7 +368,7 @@ async function findThread(
 
 // ---------------------------------------------------------------- inbound
 
-async function handleInbound(message: ForwardableEmailMessage, env: Env): Promise<void> {
+async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void> {
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
   const parsed = await PostalMime.parse(raw);
 
@@ -395,12 +426,17 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
 
   const now = new Date().toISOString();
   const date = parsed.date && !isNaN(Date.parse(parsed.date)) ? new Date(parsed.date).toISOString() : now;
+  const toAddrs = flatten(parsed.to).map((a) => a.address.toLowerCase());
+  const ccAddrs = flatten(parsed.cc).map((a) => a.address.toLowerCase());
+  const replyToAddr = flatten(parsed.replyTo)[0]?.address.toLowerCase() ?? null;
+  const snippet = snippetOf(text);
 
-  await db(env).run(
+  const inserted = await db(env).all<{ id: string }>(
     `INSERT OR IGNORE INTO messages (id, direction, message_id, in_reply_to, refs, thread_id, from_addr, from_name,
       to_addrs, cc_addrs, reply_to, subject, text_body, has_html, snippet, date, created_at, trusted, auth,
       envelope_to, attachments, size)
-     VALUES (?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING id`,
     id,
     messageId,
     inReplyTo,
@@ -408,13 +444,13 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
     threadId,
     fromAddr,
     from.name || null,
-    JSON.stringify(flatten(parsed.to).map((a) => a.address.toLowerCase())),
-    JSON.stringify(flatten(parsed.cc).map((a) => a.address.toLowerCase())),
-    flatten(parsed.replyTo)[0]?.address.toLowerCase() ?? null,
+    JSON.stringify(toAddrs),
+    JSON.stringify(ccAddrs),
+    replyToAddr,
     subject,
     text,
     parsed.html ? 1 : 0,
-    snippetOf(text),
+    snippet,
     date,
     now,
     trusted ? 1 : 0,
@@ -423,6 +459,30 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env): Promis
     JSON.stringify(attachments),
     message.rawSize,
   );
+
+  if (inserted.length) {
+    await dispatchWebhook(env, ctx, "email.received", `email.received:${id}`, {
+      id,
+      thread_id: threadId,
+      from: fromAddr,
+      from_name: from.name || null,
+      to: toAddrs,
+      cc: ccAddrs,
+      envelope_to: envelopeTo,
+      subject,
+      text: webhookText(text, id),
+      snippet,
+      trusted,
+      dmarc: auth.dmarc,
+      received_at: now,
+      attachments: attachments.map((a, index) => ({
+        index,
+        filename: a.filename,
+        content_type: a.mime,
+        size: a.size,
+      })),
+    });
+  }
 
   const forwardTo = setting(env.FORWARD_TO);
   if (forwardTo) {
@@ -1104,7 +1164,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 
   if (path === "/api/status" && method === "GET") {
     const since = new Date(Date.now() - 86_400_000).toISOString();
-    const [msgRows, draftRows] = await db(env).batch(
+    const [msgRows, draftRows, webhookRows] = await db(env).batch(
       [
         `SELECT
           SUM(direction = 'in' AND is_read = 0 AND archived = 0 AND deleted_at IS NULL) AS unread,
@@ -1116,12 +1176,17 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
         since,
       ],
       [`SELECT COUNT(*) AS n FROM drafts`],
+      who.kind === "device"
+        ? [`SELECT COUNT(*) AS n FROM webhooks WHERE device_id = ?`, who.id]
+        : [`SELECT COUNT(*) AS n FROM webhooks`],
     );
     const s = msgRows[0] as Row | undefined;
     const draftRow = draftRows[0] as { n: number } | undefined;
+    const webhookCount = (webhookRows[0] as { n: number } | undefined)?.n ?? 0;
     return json({
       address: primaryEmail(env),
       addresses: agentEntries(env),
+      from_name: fromName(env),
       worker_version: pkg.version,
       api_version: API_VERSION,
       features: FEATURES,
@@ -1131,17 +1196,40 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       received: s?.received ?? 0,
       sent: s?.sent ?? 0,
       drafts: draftRow?.n ?? 0,
+      webhooks: webhookCount,
       recipients_24h: s?.recipients_24h ?? 0,
       daily_send_limit: sendLimit(env),
       access_emails: parseList(env.ACCESS_EMAILS),
       allowed_recipients: allowedRecipients(env) ?? [],
       ...(allowedRecipients(env)?.length === 0 ? { sending_disabled: true } : {}),
-      auth: who.kind === "admin" ? { kind: "admin" } : { kind: "device", device_id: who.id, device_name: who.name },
+      webhook_configured: !!webhookUrl(env) || webhookCount > 0,
+      webhook_signed: (!!webhookUrl(env) && !!webhookSecret(env)) || webhookCount > 0,
+      auth:
+        who.kind === "admin"
+          ? { kind: "admin", scope: "full" }
+          : { kind: "device", device_id: who.id, device_name: who.name, scope: who.scope },
     });
   }
 
+  if (path === "/api/webhook/test" && method === "POST") {
+    requireFullScope(who, "testing the global webhook");
+    if (!webhookUrl(env)) {
+      throw new HttpError(409, "WEBHOOK_URL is not configured on the Worker", "NOT_CONFIGURED");
+    }
+    const eventId = `webhook.test:${newId()}`;
+    const result = await deliverWebhook(
+      env,
+      "webhook.test",
+      eventId,
+      { address: primaryEmail(env), sent_at: new Date().toISOString() },
+      { retry: false },
+    );
+    return json(result ?? { ok: false, event_id: eventId, error: "WEBHOOK_URL is not configured" }, result?.ok ? 200 : 502);
+  }
+
+  if (parts[1] === "webhooks") return handleWebhooks(req, env, who, parts[2], parts[3]);
   if (parts[1] === "devices") return handleDevices(req, env, who, parts[2], ctx);
-  if (parts[1] === "drafts") return handleDrafts(req, env, parts[2], parts[3]);
+  if (parts[1] === "drafts") return handleDrafts(req, env, who, parts[2], parts[3], ctx);
   if (parts[1] === "setup-check") {
     // Errors carry the dashboard links too, so the CLI can point at the page that fixes them.
     return handleSetupCheck(req, env, who, parts[2]).catch((e) => {
@@ -1235,10 +1323,12 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
   }
 
   if (path === "/api/send" && method === "POST") {
+    requireFullScope(who, "sending mail");
     return json(await sendMessage(env, (await req.json()) as SendBody));
   }
 
   if (path === "/api/messages/bulk" && method === "POST") {
+    requireFullScope(who, "modifying messages");
     return handleBulk(env, await req.json());
   }
 
@@ -1258,7 +1348,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 
     if (!sub && method === "GET") {
       const row = await getMessage(env, id);
-      if (!row.is_read && url.searchParams.get("peek") !== "1") {
+      if (!row.is_read && url.searchParams.get("peek") !== "1" && who.scope === "full") {
         await db(env).run(`UPDATE messages SET is_read = 1 WHERE id = ?`, id);
         row.is_read = 1;
       }
@@ -1266,6 +1356,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     }
 
     if (!sub && method === "DELETE") {
+      requireFullScope(who, "deleting messages");
       // Soft delete only: the row stays (outbound rows count toward the send quota), purged after 30 days.
       await getMessage(env, id);
       await db(env).run(
@@ -1277,6 +1368,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     }
 
     if (!sub && method === "PATCH") {
+      requireFullScope(who, "modifying messages");
       await getMessage(env, id);
       const body = (await req.json()) as { is_read?: boolean; archived?: boolean; deleted?: boolean };
       const sets: string[] = [];
@@ -1328,7 +1420,20 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 // (DMARC pass + ACCESS_EMAILS, the same check that marks mail trusted), and the CLI's next poll
 // receives a fresh device token. Only token hashes are stored.
 
-type Caller = { kind: "admin" } | { kind: "device"; id: string; name: string };
+type Scope = "read" | "full";
+type Caller = { kind: "admin"; scope: "full" } | { kind: "device"; id: string; name: string; scope: Scope };
+
+function parseScope(v: unknown): Scope {
+  if (v === undefined || v === null || v === "") return "full";
+  if (v === "read" || v === "full") return v;
+  throw new HttpError(400, "scope must be 'read' or 'full'");
+}
+
+function requireFullScope(who: Caller, action = "this action"): void {
+  if (who.scope !== "full") {
+    throw new HttpError(403, `${action} requires 'full' scope (this token has 'read' scope)`, "INSUFFICIENT_SCOPE");
+  }
+}
 
 const DEVICE_PREFIX = "cm_";
 const PAIR_TTL_MS = 10 * 60_000;
@@ -1369,14 +1474,14 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   const admin = env.API_TOKEN ?? "";
   if (token && admin && (await timingSafeEqual(token, admin))) {
-    if (tokenUsable(env)) return { kind: "admin" };
+    if (tokenUsable(env)) return { kind: "admin", scope: "full" };
     // Only someone holding the (weak) token learns this.
     return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
   }
   if (token.startsWith(DEVICE_PREFIX)) {
     try {
-      const d = await db(env).first<{ id: string; name: string; last_used_at: string | null }>(
-        `SELECT id, name, last_used_at FROM devices WHERE token_hash = ?`,
+      const d = await db(env).first<{ id: string; name: string; scope: string; last_used_at: string | null }>(
+        `SELECT id, name, scope, last_used_at FROM devices WHERE token_hash = ?`,
         await sha256Hex(token),
       );
       if (d) {
@@ -1384,7 +1489,7 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
         if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
           await db(env).run(`UPDATE devices SET last_used_at = ? WHERE id = ?`, new Date(now).toISOString(), d.id);
         }
-        return { kind: "device", id: d.id, name: d.name };
+        return { kind: "device", id: d.id, name: d.name, scope: d.scope === "full" ? "full" : "read" };
       }
     } catch (e) {
       console.error("device lookup failed", e);
@@ -1393,14 +1498,14 @@ async function authenticate(req: Request, env: Env): Promise<Caller | Response> 
   return json({ error: "unauthorized" }, 401);
 }
 
-async function createDevice(env: Env, name: string, approvedBy: string) {
+async function createDevice(env: Env, name: string, approvedBy: string, scope: Scope = "full") {
   const id = newId();
   const token = randomSecret(DEVICE_PREFIX);
   await db(env).run(
-    `INSERT INTO devices (id, name, token_hash, created_at, approved_by) VALUES (?, ?, ?, ?, ?)`,
-    ...[id, name, await sha256Hex(token), new Date().toISOString(), approvedBy],
+    `INSERT INTO devices (id, name, scope, token_hash, created_at, approved_by) VALUES (?, ?, ?, ?, ?, ?)`,
+    ...[id, name, scope, await sha256Hex(token), new Date().toISOString(), approvedBy],
   );
-  return { device_id: id, device_name: name, token };
+  return { device_id: id, device_name: name, scope, token };
 }
 
 /**
@@ -1412,7 +1517,7 @@ async function createDevice(env: Env, name: string, approvedBy: string) {
  * already rate-limited (pairing) or need the admin token, so the notices need no cap of their own.
  * Never throws: the login has already happened.
  */
-async function notifyNewDevice(env: Env, d: { id: string; name: string; approvedBy: string; ip?: string | null }) {
+async function notifyNewDevice(env: Env, d: { id: string; name: string; scope?: Scope; approvedBy: string; ip?: string | null }) {
   try {
     if (!validPrimaryEmail(env)) return;
     const primary = primaryEmail(env);
@@ -1420,6 +1525,7 @@ async function notifyNewDevice(env: Env, d: { id: string; name: string; approved
       .find((a) => a.includes("@") && !a.startsWith("@") && !isOwnAddress(env, a));
     if (!to || allowedRecipients(env)?.length === 0) return;
     const how = d.approvedBy === "admin-token" ? "the admin token (API_TOKEN)" : `an email from ${d.approvedBy}`;
+    const scopeLabel = d.scope === "read" ? "read (inbox & webhooks only, no sending)" : "full (read, send, manage)";
     await env.EMAIL.send({
       from: { email: primary, name: fromName(env) },
       to: [to],
@@ -1428,6 +1534,7 @@ async function notifyNewDevice(env: Env, d: { id: string; name: string; approved
         `A machine just logged in to your agent's mailbox.\n\n` +
         `  Name:        ${d.name} (the machine picks its own name)\n` +
         `  Device id:   ${d.id}\n` +
+        `  Scope:       ${scopeLabel}\n` +
         `  Approved by: ${how}\n` +
         (d.ip && d.ip !== "unknown" ? `  Network:     ${d.ip}\n` : "") +
         `  Time:        ${new Date().toISOString().replace("T", " ").slice(0, 16)} UTC\n\n` +
@@ -1481,6 +1588,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
   }
   const body = await jsonObject(req);
   const name = deviceName(body.name);
+  const scope = parseScope(body.scope);
   const ip = clientKey(req);
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -1495,12 +1603,12 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
     try {
       // Caps and insert are one statement, so concurrent starts can't all slip under them.
       const r = await db(env).all(
-        `INSERT INTO pairings (id, code, poll_hash, device_name, ip, created_at, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO pairings (id, code, poll_hash, device_name, scope, ip, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?
          WHERE (SELECT COUNT(*) FROM pairings WHERE expires_at > ?) < ?
            AND (SELECT COUNT(*) FROM pairings WHERE expires_at > ? AND ip = ?) < ?
          RETURNING id`,
-        ...[newId(), code, pollHash, name, ip, nowIso, expires, nowIso, MAX_PENDING_PAIRINGS, nowIso, ip, MAX_PENDING_PER_IP],
+        ...[newId(), code, pollHash, name, scope, ip, nowIso, expires, nowIso, MAX_PENDING_PAIRINGS, nowIso, ip, MAX_PENDING_PER_IP],
       );
       changes = r.length;
     } catch (e: any) {
@@ -1513,6 +1621,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
       poll_secret: secret,
       address: primaryEmail(env),
       device_name: name,
+      scope,
       expires_at: expires,
       interval_ms: PAIR_POLL_MS,
       // Polls may send wait_ms (up to this) to be answered the moment the code is approved.
@@ -1574,8 +1683,8 @@ async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Pro
   const token = randomSecret(DEVICE_PREFIX);
   const [ins, del] = await db(env).batch(
     [
-      `INSERT INTO devices (id, name, token_hash, created_at, approved_by)
-       SELECT ?, device_name, ?, ?, approved_by FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ?
+      `INSERT INTO devices (id, name, scope, token_hash, created_at, approved_by)
+       SELECT ?, device_name, scope, ?, ?, approved_by FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ?
        RETURNING id`,
       id,
       await sha256Hex(token),
@@ -1584,19 +1693,24 @@ async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Pro
       nowIso,
     ],
     [
-      `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, approved_by, ip`,
+      `DELETE FROM pairings WHERE poll_hash = ? AND approved_at IS NOT NULL AND expires_at > ? RETURNING device_name, scope, approved_by, ip`,
       hash,
       nowIso,
     ],
   );
-  const claimed = del[0] as { device_name: string; approved_by: string; ip: string | null } | undefined;
+  const claimed = del[0] as { device_name: string; scope: string; approved_by: string; ip: string | null } | undefined;
   if (ins.length && claimed) {
+    const scope: Scope = claimed.scope === "full" ? "full" : "read";
     // After the response: the token must reach the CLI even if the notice is slow or fails.
-    await afterResponse(ctx, notifyNewDevice(env, { id, name: claimed.device_name, approvedBy: claimed.approved_by, ip: claimed.ip }));
+    await afterResponse(
+      ctx,
+      notifyNewDevice(env, { id, name: claimed.device_name, scope, approvedBy: claimed.approved_by, ip: claimed.ip }),
+    );
     return json({
       status: "approved",
       device_id: id,
       device_name: claimed.device_name,
+      scope,
       token,
       approved_by: claimed.approved_by,
       address: primaryEmail(env),
@@ -1723,6 +1837,7 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
     return json(setupCheckView(env, r));
   }
   if (req.method !== "POST" || id) throw new HttpError(404, `no route ${req.method} ${new URL(req.url).pathname}`);
+  requireFullScope(who, "running setup-check");
   if (!validPrimaryEmail(env)) throw new HttpError(409, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
   const body = await jsonObject(req);
   const to = await setupCheckRecipient(env, who, body.to);
@@ -1835,20 +1950,25 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
   const extra = new URL(req.url).pathname.split("/").filter(Boolean).length > 3;
   if (!sub && method === "GET") {
     const rows = await db(env).all<Row>(
-      `SELECT id, name, created_at, last_used_at, approved_by FROM devices ORDER BY created_at ASC, id ASC`,
+      `SELECT id, name, scope, created_at, last_used_at, approved_by FROM devices ORDER BY created_at ASC, id ASC`,
     );
     return json({
-      devices: rows.map((r) => ({ ...r, current: who.kind === "device" && r.id === who.id })),
+      devices: rows.map((r) => ({ ...r, scope: r.scope === "full" ? "full" : "read", current: who.kind === "device" && r.id === who.id })),
     });
   }
   if (!sub && method === "POST") {
+    requireFullScope(who, "minting devices");
     // A device can't mint more devices, or revoking a stolen token wouldn't be enough.
     if (who.kind !== "admin") {
       throw new HttpError(403, "only the admin token (API_TOKEN) can add a device without email login", "ADMIN_ONLY");
     }
     const body = await jsonObject(req);
-    const d = await createDevice(env, deviceName(body.name), "admin-token");
-    await afterResponse(ctx, notifyNewDevice(env, { id: d.device_id, name: d.device_name, approvedBy: "admin-token", ip: req.headers.get("cf-connecting-ip") }));
+    const scope = parseScope(body.scope);
+    const d = await createDevice(env, deviceName(body.name), "admin-token", scope);
+    await afterResponse(
+      ctx,
+      notifyNewDevice(env, { id: d.device_id, name: d.device_name, scope, approvedBy: "admin-token", ip: req.headers.get("cf-connecting-ip") }),
+    );
     return json(d, 201);
   }
   if (sub && !extra && method === "DELETE") {
@@ -1857,11 +1977,209 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
       if (who.kind !== "device") throw new HttpError(400, "the admin token is not a device; remove it from the config instead");
       id = who.id;
     }
-    const r = await db(env).all(`DELETE FROM devices WHERE id = ? RETURNING id`, id);
-    if (!r.length) throw new HttpError(404, `no device ${id}`);
-    return json({ revoked: id, ...(who.kind === "device" && id === who.id ? { self: true } : {}) });
+    const isSelf = who.kind === "device" && id === who.id;
+    if (!isSelf) requireFullScope(who, "revoking other devices");
+    const [delDev] = await db(env).batch(
+      [`DELETE FROM devices WHERE id = ? RETURNING id`, id],
+      [`DELETE FROM webhooks WHERE device_id = ?`, id],
+    );
+    if (!delDev.length) throw new HttpError(404, `no device ${id}`);
+    return json({ revoked: id, ...(isSelf ? { self: true } : {}) });
   }
   throw new HttpError(404, `no route ${method} ${new URL(req.url).pathname}`);
+}
+
+// ---------------------------------------------------------------- webhooks
+
+const MAX_WEBHOOKS = 20;
+const MAX_WEBHOOKS_PER_DEVICE = 5;
+
+function decodeWebhookRow(r: Row): Row {
+  return {
+    id: r.id,
+    device_id: r.device_id ?? null,
+    url: r.url,
+    events: typeof r.events === "string" ? JSON.parse(r.events) : r.events,
+    created_at: r.created_at,
+  };
+}
+
+function parseWebhookEvents(v: unknown): string[] {
+  if (v === undefined || v === null) return [...DEFAULT_WEBHOOK_EVENTS];
+  if (!Array.isArray(v) || !v.length) {
+    throw new HttpError(400, "events must be a non-empty array of event names");
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of v) {
+    if (typeof item !== "string" || !ALLOWED_WEBHOOK_EVENTS.has(item)) {
+      throw new HttpError(
+        400,
+        `unknown webhook event ${JSON.stringify(item)} (allowed: ${[...ALLOWED_WEBHOOK_EVENTS].join(", ")})`,
+      );
+    }
+    if (!seen.has(item)) (seen.add(item), out.push(item));
+  }
+  return out;
+}
+
+/** Fan out an event to all subscribed DB webhooks and optional env WEBHOOK_URL. */
+async function dispatchWebhook(
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  event: string,
+  eventId: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const targets: WebhookTarget[] = [];
+  const envUrl = webhookUrl(env);
+  if (envUrl) targets.push({ url: envUrl, secret: webhookSecret(env) });
+
+  try {
+    const rows = await db(env).all<{ url: string; secret: string; events: string }>(
+      `SELECT url, secret, events FROM webhooks`,
+    );
+    for (const r of rows) {
+      let evs: unknown;
+      try {
+        evs = JSON.parse(r.events || "[]");
+      } catch {
+        continue;
+      }
+      if (Array.isArray(evs) && evs.includes(event)) targets.push({ url: r.url, secret: r.secret });
+    }
+  } catch (e) {
+    console.error("webhook lookup failed", e);
+  }
+
+  if (!targets.length) return;
+  await afterResponse(ctx, deliverToTargets(targets, event, eventId, payload));
+}
+
+/** /api/webhooks: device-owned webhook subscriptions (read-scoped devices can manage their own). */
+async function handleWebhooks(
+  req: Request,
+  env: Env,
+  who: Caller,
+  id: string | undefined,
+  sub: string | undefined,
+): Promise<Response> {
+  const method = req.method;
+  const url = new URL(req.url);
+  const extra = url.pathname.split("/").filter(Boolean).length > 4;
+  if (extra) throw new HttpError(404, `no route ${method} ${url.pathname}`);
+
+  if (!id && method === "GET") {
+    const rows =
+      who.kind === "device"
+        ? await db(env).all<Row>(
+            `SELECT id, device_id, url, events, created_at FROM webhooks WHERE device_id = ? ORDER BY created_at ASC, id ASC`,
+            who.id,
+          )
+        : await db(env).all<Row>(
+            `SELECT id, device_id, url, events, created_at FROM webhooks ORDER BY created_at ASC, id ASC`,
+          );
+    return json({ webhooks: rows.map(decodeWebhookRow) });
+  }
+
+  if (!id && method === "POST") {
+    const body = await jsonObject(req);
+    const targetUrl = parseWebhookUrl(body.url);
+    if (!targetUrl) throw new HttpError(400, "url must be a valid public https:// URL");
+    const secret = typeof body.secret === "string" ? body.secret.trim() : "";
+    if (!decodeStandardSecret(secret)) {
+      throw new HttpError(400, "secret must be a Standard Webhooks secret (whsec_ followed by 16-64 bytes of base64)");
+    }
+    const events = parseWebhookEvents(body.events);
+    const webhookId = newId();
+    const deviceId = who.kind === "device" ? who.id : null;
+    const now = new Date().toISOString();
+    const [existing, ins] =
+      deviceId !== null
+        ? await db(env).batch(
+            [`SELECT id FROM webhooks WHERE device_id = ? AND url = ?`, deviceId, targetUrl],
+            [
+              `INSERT INTO webhooks (id, device_id, url, secret, events, created_at)
+               SELECT ?, ?, ?, ?, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM webhooks WHERE device_id = ? AND url = ?)
+                 AND (SELECT COUNT(*) FROM webhooks) < ?
+                 AND (SELECT COUNT(*) FROM webhooks WHERE device_id = ?) < ?
+               RETURNING id`,
+              webhookId,
+              deviceId,
+              targetUrl,
+              secret,
+              JSON.stringify(events),
+              now,
+              deviceId,
+              targetUrl,
+              MAX_WEBHOOKS,
+              deviceId,
+              MAX_WEBHOOKS_PER_DEVICE,
+            ],
+          )
+        : await db(env).batch(
+            [`SELECT id FROM webhooks WHERE device_id IS NULL AND url = ?`, targetUrl],
+            [
+              `INSERT INTO webhooks (id, device_id, url, secret, events, created_at)
+               SELECT ?, ?, ?, ?, ?, ?
+               WHERE NOT EXISTS (SELECT 1 FROM webhooks WHERE device_id IS NULL AND url = ?)
+                 AND (SELECT COUNT(*) FROM webhooks) < ?
+               RETURNING id`,
+              webhookId,
+              deviceId,
+              targetUrl,
+              secret,
+              JSON.stringify(events),
+              now,
+              targetUrl,
+              MAX_WEBHOOKS,
+            ],
+          );
+    if (existing.length) {
+      throw new HttpError(409, "a webhook for this URL is already registered", "WEBHOOK_EXISTS");
+    }
+    if (!ins.length) {
+      const msg =
+        deviceId !== null
+          ? `too many webhooks (max ${MAX_WEBHOOKS_PER_DEVICE} per device, ${MAX_WEBHOOKS} total)`
+          : `too many webhooks (max ${MAX_WEBHOOKS} total)`;
+      throw new HttpError(429, msg, "WEBHOOK_LIMIT");
+    }
+    return json({ id: webhookId, device_id: deviceId, url: targetUrl, events, created_at: now }, 201);
+  }
+
+  if (id && !sub && method === "DELETE") {
+    const r =
+      who.kind === "device"
+        ? await db(env).all(`DELETE FROM webhooks WHERE id = ? AND device_id = ? RETURNING id`, id, who.id)
+        : await db(env).all(`DELETE FROM webhooks WHERE id = ? RETURNING id`, id);
+    if (!r.length) throw new HttpError(404, `no webhook ${id}`);
+    return json({ deleted: id });
+  }
+
+  if (id && sub === "test" && method === "POST") {
+    const w =
+      who.kind === "device"
+        ? await db(env).first<{ url: string; secret: string }>(
+            `SELECT url, secret FROM webhooks WHERE id = ? AND device_id = ?`,
+            id,
+            who.id,
+          )
+        : await db(env).first<{ url: string; secret: string }>(`SELECT url, secret FROM webhooks WHERE id = ?`, id);
+    if (!w) throw new HttpError(404, `no webhook ${id}`);
+    const eventId = `webhook.test:${newId()}`;
+    const result = await deliverToTarget(
+      { url: w.url, secret: w.secret },
+      "webhook.test",
+      eventId,
+      { address: primaryEmail(env), sent_at: new Date().toISOString() },
+      { retry: false },
+    );
+    return json(result, result.ok ? 200 : 502);
+  }
+
+  throw new HttpError(404, `no route ${method} ${url.pathname}`);
 }
 
 // ---------------------------------------------------------------- drafts
@@ -1903,7 +2221,37 @@ async function getDraft(env: Env, id: string): Promise<Row> {
   return row;
 }
 
-async function handleDrafts(req: Request, env: Env, id: string | undefined, sub: string | undefined): Promise<Response> {
+async function notifyDraftWebhook(
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  event: "draft.created" | "draft.updated" | "draft.sent" | "draft.deleted",
+  draft: Row,
+  extra?: { thread_id?: string | null; message_id?: string | null },
+): Promise<void> {
+  const eventId = event === "draft.updated" ? `${event}:${draft.id}:${newId()}` : `${event}:${draft.id}`;
+  await dispatchWebhook(env, ctx, event, eventId, {
+    id: draft.id,
+    to: draft.to,
+    cc: draft.cc,
+    subject: draft.subject,
+    text: webhookText(draft.text ?? ""),
+    reply_to_id: draft.reply_to_id,
+    forward_id: draft.forward_id,
+    ...(extra?.message_id ? { message_id: extra.message_id } : {}),
+    ...(extra?.thread_id ? { thread_id: extra.thread_id } : {}),
+    created_at: draft.created_at,
+    updated_at: draft.updated_at,
+  });
+}
+
+async function handleDrafts(
+  req: Request,
+  env: Env,
+  who: Caller,
+  id: string | undefined,
+  sub: string | undefined,
+  ctx?: ExecutionContext,
+): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
   const extra = url.pathname.split("/").filter(Boolean).length > 4;
@@ -1924,6 +2272,7 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
   }
 
   if (!id && method === "POST") {
+    requireFullScope(who, "creating drafts");
     const body = await jsonObject(req);
     const replyToId = parseDraftOptStr(body.reply_to_id, "reply_to_id", 100);
     const forwardId = parseDraftOptStr(body.forward_id, "forward_id", 100);
@@ -1946,7 +2295,9 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       draftId, JSON.stringify(to), JSON.stringify(cc), from, subject, text, html, replyToId, replyAll, forwardId, now, now,
     );
-    return json(decodeDraft(await getDraft(env, draftId)), 201);
+    const created = decodeDraft(await getDraft(env, draftId));
+    await notifyDraftWebhook(env, ctx, "draft.created", created);
+    return json(created, 201);
   }
 
   if (id && !sub && method === "GET") {
@@ -1954,6 +2305,7 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
   }
 
   if (id && !sub && method === "PATCH") {
+    requireFullScope(who, "updating drafts");
     const cur = await getDraft(env, id);
     const body = await jsonObject(req);
     const sets: string[] = [];
@@ -1979,24 +2331,30 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
     sets.push("updated_at = ?");
     binds.push(new Date().toISOString());
     await db(env).run(`UPDATE drafts SET ${sets.join(", ")} WHERE id = ?`, ...binds, id);
-    return json(decodeDraft(await getDraft(env, id)));
+    const updated = decodeDraft(await getDraft(env, id));
+    await notifyDraftWebhook(env, ctx, "draft.updated", updated);
+    return json(updated);
   }
 
   if (id && !sub && method === "DELETE") {
-    const r = await db(env).all(`DELETE FROM drafts WHERE id = ? RETURNING id`, id);
+    requireFullScope(who, "deleting drafts");
+    const r = await db(env).all<Row>(`DELETE FROM drafts WHERE id = ? RETURNING *`, id);
     if (!r.length) throw new HttpError(404, `no draft ${id}`);
+    await notifyDraftWebhook(env, ctx, "draft.deleted", decodeDraft(r[0]));
     return json({ deleted: id });
   }
 
   if (id && sub === "send" && method === "POST") {
+    requireFullScope(who, "sending drafts");
     const body = await jsonObject(req);
     // Atomically claim the draft before sending so concurrent send requests cannot double-send.
     const claimed = await db(env).all<Row>(`DELETE FROM drafts WHERE id = ? RETURNING *`, id);
     const raw = claimed[0];
     if (!raw) throw new HttpError(404, `no draft ${id}`);
     const d = decodeDraft(raw);
+    let sent: Awaited<ReturnType<typeof sendMessage>>;
     try {
-      const sent = await sendMessage(env, {
+      sent = await sendMessage(env, {
         to: d.to.length ? d.to : undefined,
         cc: d.cc.length ? d.cc : undefined,
         from: d.from || undefined,
@@ -2008,7 +2366,6 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
         forward_id: d.forward_id || undefined,
         ...(typeof body.include_attachments === "boolean" ? { include_attachments: body.include_attachments } : {}),
       });
-      return json(sent);
     } catch (e) {
       // Restore the draft so the user doesn't lose work if validation or dispatch failed.
       await db(env).run(
@@ -2019,6 +2376,11 @@ async function handleDrafts(req: Request, env: Env, id: string | undefined, sub:
       ).catch(() => {});
       throw e;
     }
+    // Mail is already out; webhook notification must never restore the draft or fail the response.
+    await notifyDraftWebhook(env, ctx, "draft.sent", d, { thread_id: sent.thread_id, message_id: sent.id }).catch((e) =>
+      console.error("draft.sent webhook failed", e),
+    );
+    return json(sent);
   }
 
   throw new HttpError(404, `no route ${method} ${url.pathname}`);
@@ -2102,9 +2464,9 @@ export default {
     return res;
   },
 
-  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+  async email(message: ForwardableEmailMessage, env: Env, ctx?: ExecutionContext): Promise<void> {
     // Throwing here makes Email Routing return a 4xx so the sender retries.
-    await handleInbound(message, env);
+    await handleInbound(message, env, ctx);
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

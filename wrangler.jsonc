@@ -17,6 +17,8 @@
   //   ALLOWED_ATTACHMENT_EXT  comma-separated allowed extensions, or "none" to block all (default: all)
   //   BLOCKED_ATTACHMENT_EXT  comma-separated blocked extensions, e.g. "exe,bat,cmd,sh,js" (default: none)
   //   FORWARD_TO              forward a copy of every inbound mail to a verified Email Routing address
+  //   WEBHOOK_URL             optional HTTPS URL for JSON event webhooks
+  //   WEBHOOK_SECRET          optional signing secret for webhooks (use `whsec_<base64>` for Standard Webhooks)
   //   API_TOKEN               admin token (16+ chars) for headless `clanker-mail login --token`
   "secrets": {
     "required": ["AGENT_EMAIL", "ACCESS_EMAILS"]

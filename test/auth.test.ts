@@ -40,7 +40,7 @@ async function approve(
 }
 
 async function clear(e: Env) {
-  await db(e).batch(["DELETE FROM messages"], ["DELETE FROM devices"], ["DELETE FROM pairings"]);
+  await db(e).batch(["DELETE FROM messages"], ["DELETE FROM devices"], ["DELETE FROM pairings"], ["DELETE FROM webhooks"], ["DELETE FROM drafts"]);
 }
 
 describe("email login (pairing)", () => {
@@ -70,7 +70,7 @@ describe("email login (pairing)", () => {
 
     const st = await api(env, "GET", "/api/status", undefined, p.token);
     expect(st.status).toBe(200);
-    expect((await st.json() as any).auth).toEqual({ kind: "device", device_id: p.device_id, device_name: "laptop" });
+    expect((await st.json() as any).auth).toEqual({ kind: "device", device_id: p.device_id, device_name: "laptop", scope: "full" });
 
     const row = await db(env).first<any>("SELECT * FROM devices");
     expect(row.token_hash).not.toContain(p.token.slice(4));
@@ -90,6 +90,7 @@ describe("email login (pairing)", () => {
     expect(sent[0].text).toContain("laptop");
     expect(sent[0].text).toContain(`clanker-mail devices revoke ${p.device_id}`);
     expect(sent[0].text).toContain("an email from boss@example.org");
+    expect(sent[0].text).toContain("Scope:       full (read, send, manage)");
     expect(sent[0].text).toContain("Network:     198.51.100.7");
     expect(await db(e).first("SELECT id FROM messages WHERE direction = 'out'")).toBeNull(); // not the agent's mail
 
@@ -303,7 +304,7 @@ describe("devices", () => {
   });
 
   it("status reports admin auth", async () => {
-    expect((await apiJson(env, "GET", "/api/status")).auth).toEqual({ kind: "admin" });
+    expect((await apiJson(env, "GET", "/api/status")).auth).toEqual({ kind: "admin", scope: "full" });
   });
 });
 

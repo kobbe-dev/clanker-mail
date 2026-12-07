@@ -213,6 +213,20 @@ const MIGRATIONS = [
     updated_at      TEXT NOT NULL
   );
   CREATE INDEX idx_drafts_updated ON drafts (updated_at DESC, id DESC);`,
+
+  // Scoped device pairing ("read" | "full") and device-owned webhooks (/api/webhooks).
+  `ALTER TABLE pairings ADD COLUMN scope TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('read', 'full'));
+   ALTER TABLE devices ADD COLUMN scope TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('read', 'full'));
+   CREATE TABLE webhooks (
+     id              TEXT PRIMARY KEY,
+     device_id       TEXT,                        -- owning device id, or NULL for admin API_TOKEN
+     url             TEXT NOT NULL,
+     secret          TEXT NOT NULL,               -- whsec_<base64> Standard Webhooks secret
+     events          TEXT NOT NULL DEFAULT '[]',  -- JSON array of subscribed event names
+     created_at      TEXT NOT NULL
+   );
+   CREATE INDEX idx_webhooks_device ON webhooks (device_id);
+   CREATE UNIQUE INDEX idx_webhooks_owner_url ON webhooks (COALESCE(device_id, ''), url);`,
 ];
 
 function migrate(storage: DurableObjectStorage): void {

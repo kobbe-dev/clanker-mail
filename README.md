@@ -110,7 +110,30 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 | `ALLOWED_ATTACHMENT_EXT` | All | Comma-separated allowed outbound attachment extensions, or `none` to block attachments. |
 | `BLOCKED_ATTACHMENT_EXT` | None | Comma-separated blocked outbound attachment extensions (e.g. `exe,bat,cmd,sh,js`). |
 | `FORWARD_TO` | Off | Forward a copy of every inbound email to a verified Email Routing address. |
+| `WEBHOOK_URL` | Off | Optional HTTPS URL to POST JSON notifications for inbound emails and draft lifecycle events. |
+| `WEBHOOK_SECRET` | Off | Optional signing secret for outbound webhooks. Use `whsec_<base64>` (e.g. `echo "whsec_$(openssl rand -base64 32)"`) for Standard Webhooks (`webhook-signature`), or any string for `X-Clanker-Mail-Signature`. |
 | `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
+
+</details>
+
+<details>
+<summary><b>Webhooks &amp; service integrations</b></summary>
+
+External services can connect and integrate with `clanker-mail` using email-code pairing (`/pair/start` + `/pair/poll`) and device-owned webhooks (`/api/webhooks`) — no manual `API_TOKEN` or `WEBHOOK_URL` copy-pasting required:
+
+- **Scoped pairing (`scope: "read" | "full"`):**
+  - `POST /pair/start` accepts optional `scope` (`"full"` default, or `"read"` for receive-only integrations).
+  - Read-scoped devices can read messages/threads/drafts (`GET /api/*`), manage their own webhooks (`/api/webhooks`), and revoke themselves (`DELETE /api/devices/self`), while sending and mutations return `403 INSUFFICIENT_SCOPE`.
+- **Device-owned webhooks (`/api/webhooks`):**
+  - `POST /api/webhooks` with `{ url, secret, events? }` (`secret` is a Standard Webhooks `whsec_<base64>` secret; `events` defaults to `["email.received", "draft.created", "draft.updated"]`).
+  - `GET /api/webhooks` and `DELETE /api/webhooks/:id` manage the calling device's webhooks (or all webhooks for admin `API_TOKEN`). Revoking a device (`DELETE /api/devices/:id`) automatically deletes its webhooks.
+- **Standard Webhooks delivery:**
+  - Headers: `webhook-id`, `Idempotency-Key`, `webhook-timestamp` (unix seconds), `webhook-signature` (`v1,<base64(HMAC-SHA256(key, "${id}.${ts}.${rawBody}"))>`), `X-Clanker-Mail-Event`.
+  - `email.received`: `{ event, id, thread_id, from, from_name, to, cc, envelope_to, subject, text, snippet, trusted, dmarc, received_at, attachments: [{ index, filename, content_type, size }] }`
+  - `draft.created` / `draft.updated` (plus optional `draft.sent` / `draft.deleted`): `{ event, id, to, cc, subject, text, reply_to_id, forward_id, created_at, updated_at }` (with `message_id` and `thread_id` on `draft.sent`)
+- **Optional env vars:** You can also configure a static `WEBHOOK_URL` (+ `WEBHOOK_SECRET`) in Worker Settings and test it with `POST /api/webhook/test`.
+
+See [INTEGRATIONS.md](INTEGRATIONS.md) for the full pairing, scopes, and Standard Webhooks API specification.
 
 </details>
 
@@ -171,7 +194,9 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 | `GET` | `/api/threads/:thread_id` | Full thread |
 | `POST` | `/api/send` | Send, reply (`reply_to_id`), or forward (`forward_id`), with optional `from` and `attachments` |
 | `GET / POST / PATCH / DELETE` | `/api/drafts[/:id]` | Manage drafts (`POST /api/drafts/:id/send` to send) |
-| `GET / POST / DELETE` | `/api/devices[/:id]` | List, mint (admin only), or revoke devices |
+| `GET / POST / DELETE` | `/api/devices[/:id]` | List, mint (admin only), or revoke devices (revoking deletes owned webhooks) |
+| `GET / POST / DELETE` | `/api/webhooks[/:id]` | Manage device-owned Standard Webhooks subscriptions (`POST /api/webhooks/:id/test` to test) |
+| `POST` | `/api/webhook/test` | Send a signed `webhook.test` event to env `WEBHOOK_URL` |
 | `POST / GET` | `/api/setup-check[/:id]` | End-to-end send/receive/DMARC verification |
 
 Public endpoints: `GET /` (setup checklist), `/health`, `/install`, `/cli`, `/skill`, `POST /pair/start`, `POST /pair/poll`.

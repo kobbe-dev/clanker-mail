@@ -1815,3 +1815,27 @@ test("status shows extra configured senders when addresses has multiple entries"
     },
   );
 });
+
+test("devices marks read-scoped devices as [read-only]", async () => {
+  await withAuthWorker(
+    {
+      "GET /api/status": [200, { address: SELF, api_version: 7, features: ["devices", "scopes", "webhooks"] }],
+      "GET /api/devices": [
+        200,
+        {
+          devices: [
+            { id: "dev_1", name: "Laptop", scope: "full", current: true, created_at: "2026-01-01T00:00:00Z", last_used_at: null },
+            { id: "dev_2", name: "Reader Service", scope: "read", current: false, created_at: "2026-01-02T00:00:00Z", last_used_at: null },
+          ],
+        },
+      ],
+    },
+    async ({ w, go }) => {
+      const r = await go(["devices"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /\* dev_1\s+Laptop\s+added/);
+      assert.doesNotMatch(r.out, /dev_1.*\[read-only\]/);
+      assert.match(r.out, /dev_2\s+Reader Service\s+\[read-only\]/);
+    },
+  );
+});

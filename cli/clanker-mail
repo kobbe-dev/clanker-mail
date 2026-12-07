@@ -1762,7 +1762,8 @@ async function devices(pos, opts) {
   for (const d of list) {
     const used = d.last_used_at ? `used ${when(d.last_used_at)}` : "never used";
     const by = d.approved_by === "admin-token" ? "via admin token" : `approved by ${cleanLine(d.approved_by)}`;
-    console.log(`${d.current ? "*" : " "} ${d.id} ${cleanLine(d.name)}  ${dim(`added ${when(d.created_at)}, ${by}, ${used}`)}`);
+    const scope = d.scope === "read" ? " [read-only]" : "";
+    console.log(`${d.current ? "*" : " "} ${d.id} ${cleanLine(d.name)}${scope}  ${dim(`added ${when(d.created_at)}, ${by}, ${used}`)}`);
   }
 }
 

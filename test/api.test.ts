@@ -12,9 +12,27 @@ describe("auth + status", () => {
 
   it("reports api_version and features", async () => {
     const s = await apiJson(env, "GET", "/api/status");
-    expect(s.api_version).toBe(6);
-    expect(s.features).toEqual(["filters", "cursor", "attachments", "forward", "trash", "bulk", "addresses", "devices", "setup-check", "wait", "drafts"]);
+    expect(s.api_version).toBe(7);
+    expect(s.features).toEqual([
+      "filters",
+      "cursor",
+      "attachments",
+      "forward",
+      "trash",
+      "bulk",
+      "addresses",
+      "devices",
+      "setup-check",
+      "wait",
+      "drafts",
+      "webhooks",
+      "scopes",
+    ]);
     expect(s.drafts).toBe(0);
+    expect(s.webhooks).toBe(0);
+    expect(s.webhook_configured).toBe(false);
+    expect(s.webhook_signed).toBe(false);
+    expect(s.from_name).toBe("Claude");
   });
 
   it("rejects a malformed JSON body with 400", async () => {

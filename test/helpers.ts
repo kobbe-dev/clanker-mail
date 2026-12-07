@@ -130,7 +130,7 @@ export function b64(s: string): string {
 export const db = (e: Env) => Db.of(e.MAILBOX);
 
 export async function clearDb(e: Env) {
-  await db(e).batch(["DELETE FROM messages"], ["DELETE FROM drafts"]);
+  await db(e).batch(["DELETE FROM messages"], ["DELETE FROM drafts"], ["DELETE FROM webhooks"]);
 }
 
 /** Insert a bare row directly, for list/cursor tests. */
