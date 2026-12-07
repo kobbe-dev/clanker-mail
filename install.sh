@@ -71,6 +71,46 @@ fi
 
 case ":$PATH:" in *":$bin_dir:"*) ;; *) echo "Note: $bin_dir is not on your PATH. Add it to your shell profile." ;; esac
 
+save_url() {
+  [ -n "${1:-}" ] || return 1
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const crypto = require("crypto");
+    const file = process.argv[1];
+    const raw = (process.argv[2] || "").trim().replace(/\/+$/, "");
+    let u;
+    try { u = new URL(raw); } catch { process.exit(1); }
+    const isLocal = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+    if ((u.protocol !== "https:" && !(u.protocol === "http:" && isLocal)) || u.username || u.password) process.exit(1);
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    let cur = {};
+    try {
+      const st = fs.lstatSync(file);
+      if (!st.isFile()) process.exit(1);
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (parsed.token) process.exit(1);
+        cur = parsed;
+      }
+    } catch (e) {
+      if (e.code !== "ENOENT") {
+        // Corrupt JSON without a token can be replaced; other errors (e.g. EACCES) abort.
+        if (!(e instanceof SyntaxError)) process.exit(1);
+      }
+    }
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ ...cur, url: raw }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+      fs.renameSync(tmp, file);
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch {}
+      process.exit(1);
+    }
+  ' -- "$cfg" "$1"
+}
+
 if [ -n "${CLANKER_MAIL_URL:-}" ] && [ -n "${CLANKER_MAIL_TOKEN:-}" ]; then
   echo "Using CLANKER_MAIL_URL/CLANKER_MAIL_TOKEN from the environment."
 elif [ -f "$cfg" ] && grep -q '"token"' "$cfg"; then
@@ -83,13 +123,24 @@ elif (: </dev/tty) 2>/dev/null; then
     read -r url </dev/tty
   fi
   [ -n "$url" ] || { echo "A Worker URL is required; run again." >&2; exit 1; }
+  saved_url=0
+  save_url "$url" && saved_url=1 || true
   echo
   "$bin_dir/clanker-mail" login --url "$url" </dev/tty || {
-    echo "Not logged in yet. Finish later with: clanker-mail login --url $url" >&2
+    if [ "$saved_url" = 1 ]; then
+      echo "Not logged in yet. Finish later with: clanker-mail login" >&2
+    else
+      echo "Not logged in yet. Finish later with: clanker-mail login --url $url" >&2
+    fi
     exit 0
   }
 else
-  echo "Not logged in yet. Run: clanker-mail login --url ${CLANKER_MAIL_URL:-${worker:-https://clanker-mail.<subdomain>.workers.dev}}"
+  url="${CLANKER_MAIL_URL:-$worker}"
+  if [ -n "$url" ] && save_url "$url"; then
+    echo "Not logged in yet. Run: clanker-mail login"
+  else
+    echo "Not logged in yet. Run: clanker-mail login --url ${url:-https://clanker-mail.<subdomain>.workers.dev}"
+  fi
   exit 0
 fi
 
