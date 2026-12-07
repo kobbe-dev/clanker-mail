@@ -1832,7 +1832,7 @@ function receivingFix(view, address) {
   ];
 }
 
-const UPSTREAM_REPO = "tordrt/clanker-mail";
+const UPSTREAM_REPO = "kobbe-dev/clanker-mail";
 const UPDATE_CHECK_TTL_MS = 24 * 3_600_000;
 
 function parseSemver(v) {

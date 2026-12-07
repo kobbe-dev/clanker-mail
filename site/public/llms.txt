@@ -3,8 +3,8 @@
 > Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from a CLI, agent skill, MCP server, or web UI.
 
 - Website: https://clankermail.com
-- GitHub: https://github.com/tordrt/clanker-mail
-- Deploy to Cloudflare: https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail
+- GitHub: https://github.com/kobbe-dev/clanker-mail
+- Deploy to Cloudflare: https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail
 - License: MIT
 
 ## Architecture
@@ -23,7 +23,7 @@ Prerequisites:
 
 ### Step 1: Deploy the Worker
 Have the user click the Deploy to Cloudflare button:
-https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail
+https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail
 
 Leave the Git repo and build/deploy defaults as-is, and fill in two required secrets:
 1. `AGENT_EMAIL`: The agent's email address (e.g. `claude@agent.yourdomain.com`). Using a subdomain keeps it separate from main mail. Can also include comma-separated extra addresses or `@domain.com`s to send/reply as.

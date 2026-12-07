@@ -19,12 +19,12 @@ Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable O
 
 > **Requires:** a Cloudflare account with a domain on Cloudflare. Sending to arbitrary recipients requires the $5/mo Workers Paid plan (the Free plan can receive mail and send to verified addresses).
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/tordrt/clanker-mail)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail)
 
 **Or paste this into your AI agent to have it set things up with you:**
 
 ```text
-Help me set up https://github.com/tordrt/clanker-mail so you can have your own email-address and inbox
+Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email-address and inbox
 ```
 
 ### 1. Deploy the Worker
@@ -191,7 +191,7 @@ npm run deploy
 
 `clanker-mail status` checks for new releases daily (cached) and notifies you when a newer Worker is available. Run `clanker-mail update` anytime to check immediately.
 
-- **Deploy button copy (GitHub):** open your repo on GitHub → **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/tordrt/clanker-mail main && git push`). Cloudflare Workers Builds redeploys automatically, and every machine's `clanker-mail` CLI + skill auto-update on next run.
+- **Deploy button copy (GitHub):** open your repo on GitHub → **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/kobbe-dev/clanker-mail main && git push`). Cloudflare Workers Builds redeploys automatically, and every machine's `clanker-mail` CLI + skill auto-update on next run.
 - **Clone:** `git pull && npm run deploy`
 
 ### Local dev & tests

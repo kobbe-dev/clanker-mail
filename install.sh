@@ -4,12 +4,12 @@
 # From your Worker (recommended: the CLI automatically stays updated with the Worker):
 #   curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 # From GitHub:
-#   curl -fsSL https://raw.githubusercontent.com/tordrt/clanker-mail/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/kobbe-dev/clanker-mail/main/install.sh | sh
 #
 # Env: CLANKER_MAIL_URL + CLANKER_MAIL_TOKEN (skip logging in),
 #      CLANKER_MAIL_BIN_DIR (default ~/.local/bin),
 #      CLANKER_MAIL_SKILL_DIR (default: both ~/.claude/skills/clanker-mail and ~/.agents/skills/clanker-mail).
-#      GitHub source only: CLANKER_MAIL_REPO (default tordrt/clanker-mail), CLANKER_MAIL_REF (default main).
+#      GitHub source only: CLANKER_MAIL_REPO (default kobbe-dev/clanker-mail), CLANKER_MAIL_REF (default main).
 # If this machine isn't logged in yet, runs `clanker-mail login`: you approve the machine by emailing a code
 # from one of your trusted addresses, and it writes ~/.config/clanker-mail/config.json (mode 600) with a
 # token of its own.
@@ -18,7 +18,7 @@ set -eu
 # Filled in when the Worker serves this script; then the CLI and skill come from that Worker.
 worker="__CLANKER_MAIL_WORKER_URL__"
 case "$worker" in __*) worker="" ;; esac # served from GitHub: download from GitHub (honours CLANKER_MAIL_REF)
-repo="${CLANKER_MAIL_REPO:-tordrt/clanker-mail}"
+repo="${CLANKER_MAIL_REPO:-kobbe-dev/clanker-mail}"
 ref="${CLANKER_MAIL_REF:-main}"
 bin_dir="${CLANKER_MAIL_BIN_DIR:-$HOME/.local/bin}"
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/clanker-mail/config.json"

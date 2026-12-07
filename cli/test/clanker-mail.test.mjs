@@ -1774,7 +1774,7 @@ test("update: detects newer upstream release and prints update instructions", as
   const releaseSrv = http.createServer((req, res) => {
     res.writeHead(status, { "content-type": "application/json" });
     if (status === 200) {
-      res.end(JSON.stringify({ tag_name: tag, html_url: `https://github.com/tordrt/clanker-mail/releases/tag/${tag}` }));
+      res.end(JSON.stringify({ tag_name: tag, html_url: `https://github.com/kobbe-dev/clanker-mail/releases/tag/${tag}` }));
     } else {
       res.end(JSON.stringify({ message: "error" }));
     }
@@ -1796,7 +1796,7 @@ test("update: detects newer upstream release and prints update instructions", as
         current: "1.0.0",
         latest: "1.2.0",
         update_available: true,
-        release_url: "https://github.com/tordrt/clanker-mail/releases/tag/v1.2.0",
+        release_url: "https://github.com/kobbe-dev/clanker-mail/releases/tag/v1.2.0",
       });
 
       const st = await run(w, ["status"], { env });

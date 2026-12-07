@@ -16,14 +16,14 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Pull latest from tordrt/clanker-mail
+      - name: Pull latest from kobbe-dev/clanker-mail
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/tordrt/clanker-mail.git
+          git remote add upstream https://github.com/kobbe-dev/clanker-mail.git
           git fetch upstream main
           if ! git diff --quiet HEAD...upstream/main -- .github/workflows/; then
-            echo "::error::Upstream modified .github/workflows/, which GITHUB_TOKEN cannot push. Update locally with: git pull https://github.com/tordrt/clanker-mail main && git push"
+            echo "::error::Upstream modified .github/workflows/, which GITHUB_TOKEN cannot push. Update locally with: git pull https://github.com/kobbe-dev/clanker-mail main && git push"
             exit 1
           fi
           git merge --ff-only upstream/main || git merge --no-edit upstream/main
