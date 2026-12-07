@@ -111,14 +111,15 @@ For local stdio MCP clients (reusing your `clanker-mail login` credentials, no t
 
 Tools: `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` — with the same randomized `<untrusted-email-XXXX>` prompt-injection guardrails as the CLI.
 
-### Local Web UI (`clanker-mail ui`)
+### Web UI (Hosted `/ui` or Local `clanker-mail ui`)
 
-Run `clanker-mail ui` to open a local inbox on `http://127.0.0.1:4123`. It proxies `/api/*` using your existing CLI login (no tokens in the browser, no CORS setup) and includes:
+Open `https://<your-worker>/ui` directly in any browser (sign in via email-code pairing, a token, or optional Cloudflare Access SSO with `HttpOnly` session cookies), or run `clanker-mail ui` locally on `http://127.0.0.1:4123` using your existing CLI login:
 
 - Inbox, Sent, Drafts, Archive, Trash, and `⌘K` command palette
 - 1-click **Copy ref** buttons (`clanker-mail read <id>`, `clanker-mail thread <id>`) to hand an email straight to an agent
 - Sandboxed HTML email rendering with remote resources blocked
 - `clanker-mail ui --eject` to export a single-file `index.html` + `API.md` you (or an agent) can customize
+- Optional Cloudflare Zero Trust Access: protect `/ui` (not `/api/*`, so the CLI keeps working), and optionally set `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` for automatic JWT SSO for emails in `ACCESS_EMAILS`
 
 ### Why It's Nice for Agents
 
@@ -145,6 +146,9 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 | `WEBHOOK_URL` | Off | Optional HTTPS URL to POST JSON notifications for inbound emails and draft lifecycle events. |
 | `WEBHOOK_SECRET` | Off | Optional signing secret for outbound webhooks. Use `whsec_<base64>` (e.g. `echo "whsec_$(openssl rand -base64 32)"`) for Standard Webhooks (`webhook-signature`), or any string for `X-Clanker-Mail-Signature`. |
 | `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
+| `HOSTED_UI` | Enabled | Set to `false` or `none` to disable the Worker-hosted `/ui` web inbox. |
+| `ACCESS_TEAM_DOMAIN` | Off | Optional Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`) to enable JWT SSO for `ACCESS_EMAILS`. |
+| `ACCESS_AUD` | Off | Optional Cloudflare Access Application Audience (AUD) tag (required with `ACCESS_TEAM_DOMAIN`). |
 
 </details>
 

@@ -1,6 +1,6 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
 import pkg from "../package.json";
-import { CLI, DASHBOARD, SKILL, bundleVersions, installScript, setupPage } from "./dist";
+import { CLI, DASHBOARD, SKILL, UI_HTML, bundleVersions, installScript, setupPage, uiScriptCspHash } from "./dist";
 import { Db, MAX_WAIT_MS, type Mailbox } from "./mailbox";
 import {
   ALLOWED_WEBHOOK_EVENTS,
@@ -37,6 +37,12 @@ export interface Env {
   WEBHOOK_URL?: string;
   /** Optional signing secret for outbound webhooks (use `whsec_<base64>` for Standard Webhooks). */
   WEBHOOK_SECRET?: string;
+  /** Optional: set to "false"/"off"/"none" to disable the hosted /ui route (enabled by default). */
+  HOSTED_UI?: string;
+  /** Optional Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com) for JWT SSO. */
+  ACCESS_TEAM_DOMAIN?: string;
+  /** Optional Cloudflare Access Application Audience (AUD) tag for JWT SSO. */
+  ACCESS_AUD?: string;
 }
 
 const db = (env: Env) => Db.of(env.MAILBOX);
@@ -1209,7 +1215,9 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       auth:
         who.kind === "admin"
           ? { kind: "admin", scope: "full" }
-          : { kind: "device", device_id: who.id, device_name: who.name, scope: who.scope },
+          : who.kind === "access"
+            ? { kind: "access", email: who.email, scope: "full" }
+            : { kind: "device", device_id: who.id, device_name: who.name, scope: who.scope, ...(who.via ? { via: who.via } : {}) },
     });
   }
 
@@ -1389,13 +1397,23 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     if (sub === "raw" && method === "GET") {
       const obj = await env.BUCKET.get(`raw/${id}.eml`);
       if (!obj) throw new HttpError(404, "no raw message stored (outbound messages have none)");
-      return new Response(obj.body, { headers: { "content-type": "message/rfc822" } });
+      return new Response(obj.body, {
+        headers: {
+          "content-type": "message/rfc822",
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
     }
 
     if (sub === "html" && method === "GET") {
       const obj = await env.BUCKET.get(`html/${id}.html`);
       if (!obj) throw new HttpError(404, "no html part");
-      return new Response(obj.body, { headers: { "content-type": "text/plain; charset=utf-8" } });
+      return new Response(obj.body, {
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "content-security-policy": "default-src 'none'; sandbox",
+        },
+      });
     }
 
     if (sub === "attachments" && parts[4] !== undefined && method === "GET") {
@@ -1407,6 +1425,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
           "content-type": "application/octet-stream",
           "x-content-type": obj.httpMetadata?.contentType ?? "application/octet-stream",
           "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          "content-security-policy": "default-src 'none'; sandbox",
         },
       });
     }
@@ -1423,7 +1442,10 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 // receives a fresh device token. Only token hashes are stored.
 
 type Scope = "read" | "full";
-type Caller = { kind: "admin"; scope: "full" } | { kind: "device"; id: string; name: string; scope: Scope };
+type Caller =
+  | { kind: "admin"; scope: "full" }
+  | { kind: "device"; id: string; name: string; scope: Scope; via?: "cookie" }
+  | { kind: "access"; email: string; scope: "full" };
 
 function parseScope(v: unknown): Scope {
   if (v === undefined || v === null || v === "") return "full";
@@ -1471,32 +1493,217 @@ function pairingAvailable(env: Env): boolean {
   return parseList(env.ACCESS_EMAILS).length > 0 && validPrimaryEmail(env);
 }
 
+function hostedUiEnabled(env: Env): boolean {
+  const v = (env.HOSTED_UI ?? "").trim();
+  return !/^(false|0|off|none)$/i.test(v);
+}
+
+const SESSION_MAX_AGE = 30 * 86_400; // 30 days
+const TEAM_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+
+function isHttps(req: Request): boolean {
+  return new URL(req.url).protocol === "https:";
+}
+
+function sessionCookieName(req: Request): string {
+  return isHttps(req) ? "__Host-cm_session" : "cm_session";
+}
+
+function webMarkerCookieName(req: Request): string {
+  return isHttps(req) ? "__Host-cm_web" : "cm_web";
+}
+
+function getCookie(req: Request, name: string): string {
+  const raw = req.headers.get("cookie") ?? "";
+  for (const part of raw.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return "";
+}
+
+function makeCookieHeader(req: Request, name: string, value: string, maxAge = SESSION_MAX_AGE): string {
+  const secure = isHttps(req) ? "; Secure" : "";
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure}`;
+}
+
+function setSessionCookies(req: Request, res: Response, token: string, minted: boolean): void {
+  res.headers.append("set-cookie", makeCookieHeader(req, sessionCookieName(req), token));
+  res.headers.append("set-cookie", makeCookieHeader(req, webMarkerCookieName(req), minted ? "1" : "", minted ? SESSION_MAX_AGE : 0));
+}
+
+function clearSessionCookies(req: Request, res: Response): void {
+  res.headers.append("set-cookie", makeCookieHeader(req, sessionCookieName(req), "", 0));
+  res.headers.append("set-cookie", makeCookieHeader(req, webMarkerCookieName(req), "", 0));
+}
+
+function applyAuthHeaders(res: Response): Response {
+  res.headers.set("x-content-type-options", "nosniff");
+  res.headers.set("cache-control", "no-store");
+  return res;
+}
+
+/** CSRF check for browser/cookie-authenticated state-changing requests. */
+function isSameOrigin(req: Request): boolean {
+  const expected = new URL(req.url).origin;
+  const origin = req.headers.get("origin");
+  if (origin !== null) return origin === expected;
+  const sfs = req.headers.get("sec-fetch-site");
+  if (sfs !== null) return sfs === "same-origin";
+  return false;
+}
+
+function isMutatingMethod(method: string): boolean {
+  return method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
+}
+
+function accessConfig(env: Env): { teamDomain: string; aud: string } | null {
+  const rawDomain = setting(env.ACCESS_TEAM_DOMAIN);
+  const aud = setting(env.ACCESS_AUD);
+  if (!rawDomain || !aud) return null;
+  const teamDomain = rawDomain.replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
+  if (!TEAM_DOMAIN_RE.test(teamDomain)) return null;
+  return { teamDomain, aud };
+}
+
+function decodeBase64Url(s: string): Uint8Array {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+interface AccessJwk extends JsonWebKey {
+  kid?: string;
+}
+const accessCertCache = new Map<string, { keys: AccessJwk[]; fetchedAt: number }>();
+const ACCESS_CERT_TTL_MS = 10 * 60_000;
+
+async function fetchAccessCerts(teamDomain: string, force = false): Promise<AccessJwk[]> {
+  const now = Date.now();
+  const cached = accessCertCache.get(teamDomain);
+  if (!force && cached && now - cached.fetchedAt < ACCESS_CERT_TTL_MS) return cached.keys;
+  if (force && cached && now - cached.fetchedAt < 30_000) return cached.keys;
+  try {
+    const res = await fetch(`https://${teamDomain}/cdn-cgi/access/certs`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return cached?.keys ?? [];
+    const data = (await res.json()) as { keys?: AccessJwk[] };
+    const keys = Array.isArray(data.keys) ? data.keys : [];
+    if (keys.length) accessCertCache.set(teamDomain, { keys, fetchedAt: now });
+    return keys.length ? keys : cached?.keys ?? [];
+  } catch (e) {
+    console.error("cloudflare access certs fetch failed", e);
+    return cached?.keys ?? [];
+  }
+}
+
+async function verifyAccessJwt(jwt: string, cfg: { teamDomain: string; aud: string }): Promise<{ email: string } | null> {
+  const parts = jwt.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[0]))) as { alg?: string; kid?: string };
+    const payload = JSON.parse(new TextDecoder().decode(decodeBase64Url(parts[1]))) as {
+      iss?: string;
+      aud?: string | string[];
+      exp?: number;
+      nbf?: unknown;
+      email?: string;
+    };
+    if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) return null;
+    if (payload.iss !== `https://${cfg.teamDomain}`) return null;
+    const audOk = Array.isArray(payload.aud) ? payload.aud.includes(cfg.aud) : payload.aud === cfg.aud;
+    if (!audOk) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+    if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf > nowSec + 60)) return null;
+    if (typeof payload.email !== "string" || !payload.email.includes("@")) return null;
+
+    const matchJwk = (k: AccessJwk) =>
+      k.kid === header.kid && k.kty === "RSA" && (!k.use || k.use === "sig") && (!k.alg || k.alg === "RS256");
+    let keys = await fetchAccessCerts(cfg.teamDomain, false);
+    let jwk = keys.find(matchJwk);
+    if (!jwk) {
+      keys = await fetchAccessCerts(cfg.teamDomain, true);
+      jwk = keys.find(matchJwk);
+    }
+    if (!jwk) return null;
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const sig = decodeBase64Url(parts[2]);
+    const data = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const ok = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, sig, data);
+    if (!ok) return null;
+    return { email: payload.email.trim().toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+async function lookupDeviceByToken(env: Env, token: string): Promise<{ id: string; name: string; scope: Scope } | null> {
+  if (!token.startsWith(DEVICE_PREFIX)) return null;
+  try {
+    const d = await db(env).first<{ id: string; name: string; scope: string; last_used_at: string | null }>(
+      `SELECT id, name, scope, last_used_at FROM devices WHERE token_hash = ?`,
+      await sha256Hex(token),
+    );
+    if (!d) return null;
+    const now = Date.now();
+    if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
+      await db(env).run(`UPDATE devices SET last_used_at = ? WHERE id = ?`, new Date(now).toISOString(), d.id);
+    }
+    return { id: d.id, name: d.name, scope: d.scope === "full" ? "full" : "read" };
+  } catch (e) {
+    console.error("device lookup failed", e);
+    return null;
+  }
+}
+
 async function authenticate(req: Request, env: Env): Promise<Caller | Response> {
   const header = req.headers.get("authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-  const admin = env.API_TOKEN ?? "";
-  if (token && admin && (await timingSafeEqual(token, admin))) {
-    if (tokenUsable(env)) return { kind: "admin", scope: "full" };
-    // Only someone holding the (weak) token learns this.
-    return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
+  if (header) {
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    const admin = env.API_TOKEN ?? "";
+    if (token && admin && (await timingSafeEqual(token, admin))) {
+      if (tokenUsable(env)) return { kind: "admin", scope: "full" };
+      // Only someone holding the (weak) token learns this.
+      return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
+    }
+    const dev = await lookupDeviceByToken(env, token);
+    if (dev) return { kind: "device", ...dev };
+    return json({ error: "unauthorized" }, 401);
   }
-  if (token.startsWith(DEVICE_PREFIX)) {
-    try {
-      const d = await db(env).first<{ id: string; name: string; scope: string; last_used_at: string | null }>(
-        `SELECT id, name, scope, last_used_at FROM devices WHERE token_hash = ?`,
-        await sha256Hex(token),
-      );
-      if (d) {
-        const now = Date.now();
-        if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
-          await db(env).run(`UPDATE devices SET last_used_at = ? WHERE id = ?`, new Date(now).toISOString(), d.id);
+
+  if (hostedUiEnabled(env)) {
+    const cookieToken = getCookie(req, sessionCookieName(req));
+    if (cookieToken) {
+      const dev = await lookupDeviceByToken(env, cookieToken);
+      if (dev) {
+        if (isMutatingMethod(req.method) && !isSameOrigin(req)) {
+          return json({ error: "cross-origin request blocked", code: "CSRF" }, 403);
         }
-        return { kind: "device", id: d.id, name: d.name, scope: d.scope === "full" ? "full" : "read" };
+        return { kind: "device", ...dev, via: "cookie" };
       }
-    } catch (e) {
-      console.error("device lookup failed", e);
     }
   }
+
+  const access = accessConfig(env);
+  if (access) {
+    const jwt = req.headers.get("cf-access-jwt-assertion") || getCookie(req, "CF_Authorization");
+    if (jwt) {
+      const verified = await verifyAccessJwt(jwt, access);
+      if (verified && matchesList(verified.email, parseList(env.ACCESS_EMAILS))) {
+        if (isMutatingMethod(req.method) && !isSameOrigin(req)) {
+          return json({ error: "cross-origin request blocked", code: "CSRF" }, 403);
+        }
+        return { kind: "access", email: verified.email, scope: "full" };
+      }
+    }
+  }
+
   return json({ error: "unauthorized" }, 401);
 }
 
@@ -1577,7 +1784,7 @@ function clientKey(req: Request): string {
 }
 
 /** POST /pair/start {name}: unauthenticated. Returns the code to email and a secret to poll with. */
-async function pairStart(req: Request, env: Env): Promise<Response> {
+async function pairStart(req: Request, env: Env, parsedBody?: Record<string, unknown>): Promise<Response> {
   if (!validPrimaryEmail(env)) {
     throw new HttpError(409, "email login needs the Worker's AGENT_EMAIL secret to be set", "NOT_CONFIGURED");
   }
@@ -1588,7 +1795,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
       "PAIRING_UNAVAILABLE",
     );
   }
-  const body = await jsonObject(req);
+  const body = parsedBody ?? (await jsonObject(req));
   const name = deviceName(body.name);
   const scope = parseScope(body.scope);
   const ip = clientKey(req);
@@ -1637,7 +1844,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
  * POST /pair/poll {poll_secret, wait_ms?}: pending, or the device token exactly once after approval.
  * With wait_ms, a pending login is held open until the code is approved or the time (or the code) runs out.
  */
-async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext, setCookie = false): Promise<Response> {
   const { poll_secret, wait_ms } = await jsonObject(req);
   if (typeof poll_secret !== "string" || !poll_secret) throw new HttpError(400, "missing poll_secret");
   const hash = await sha256Hex(poll_secret);
@@ -1663,7 +1870,7 @@ async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext): Promise
     );
     if (woke === null) return json({ status: "pending", superseded: true });
   }
-  const claimed = await claimPairing(env, hash, ctx);
+  const claimed = await claimPairing(req, env, hash, ctx, setCookie);
   if (claimed) return claimed;
   const row = await db(env).first<{ expires_at: string }>(
     `SELECT expires_at FROM pairings WHERE poll_hash = ? AND expires_at > ?`,
@@ -1677,7 +1884,7 @@ async function pairPoll(req: Request, env: Env, ctx?: ExecutionContext): Promise
 }
 
 /** Turn an approved pairing into a device, or null if it isn't approved (or is gone). */
-async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Promise<Response | null> {
+async function claimPairing(req: Request, env: Env, hash: string, ctx?: ExecutionContext, setCookie = false): Promise<Response | null> {
   const nowIso = new Date().toISOString();
   // Creating the device and deleting the pairing is one transaction: a failure leaves the
   // approval for the next poll, and a second (or racing) poll finds nothing left to claim.
@@ -1708,6 +1915,18 @@ async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Pro
       ctx,
       notifyNewDevice(env, { id, name: claimed.device_name, scope, approvedBy: claimed.approved_by, ip: claimed.ip }),
     );
+    if (setCookie) {
+      const res = json({
+        status: "approved",
+        device_id: id,
+        device_name: claimed.device_name,
+        scope,
+        approved_by: claimed.approved_by,
+        address: primaryEmail(env),
+      });
+      setSessionCookies(req, res, token, true);
+      return applyAuthHeaders(res);
+    }
     return json({
       status: "approved",
       device_id: id,
@@ -1792,6 +2011,8 @@ async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): P
   if (who.kind === "device") {
     const d = await db(env).first<{ approved_by: string }>(`SELECT approved_by FROM devices WHERE id = ?`, who.id);
     if (d?.approved_by.includes("@")) approvedBy = d.approved_by.toLowerCase();
+  } else if (who.kind === "access") {
+    approvedBy = who.email.toLowerCase();
   }
   const ok = (a: string | null): a is string =>
     !!a && !isOwnAddress(env, a) && (exact.includes(a) || (a === approvedBy && matchesList(a, trusted)));
@@ -1859,7 +2080,7 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
          WHERE NOT EXISTS (SELECT 1 FROM setup_checks WHERE created_at > ?)
            AND (SELECT COUNT(*) FROM setup_checks WHERE created_at > ?) < ?
          RETURNING id`,
-        checkId, draw, to, who.kind === "device" ? who.id : "admin-token", nowIso,
+        checkId, draw, to, who.kind === "device" ? who.id : who.kind === "access" ? who.email : "admin-token", nowIso,
         new Date(now + SETUP_CHECK_TTL_MS).toISOString(),
         new Date(now - SETUP_CHECK_GAP_MS).toISOString(),
         new Date(now - 86_400_000).toISOString(), SETUP_CHECK_DAILY,
@@ -1976,7 +2197,8 @@ async function handleDevices(req: Request, env: Env, who: Caller, sub: string | 
   if (sub && !extra && method === "DELETE") {
     let id = sub;
     if (sub === "self") {
-      if (who.kind !== "device") throw new HttpError(400, "the admin token is not a device; remove it from the config instead");
+      if (who.kind === "admin") throw new HttpError(400, "the admin token is not a device; remove it from the config instead");
+      if (who.kind !== "device") throw new HttpError(400, "this session is not a device");
       id = who.id;
     }
     const isSelf = who.kind === "device" && id === who.id;
@@ -2388,20 +2610,114 @@ async function handleDrafts(
   throw new HttpError(404, `no route ${method} ${url.pathname}`);
 }
 
+/** POST /auth/login {token, name?}: exchange API_TOKEN (mints a Web UI device) or a device token for an HttpOnly session cookie. */
+async function handleAuthLogin(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  if (!isSameOrigin(req)) return applyAuthHeaders(json({ error: "cross-origin request blocked", code: "CSRF" }, 403));
+  const body = await jsonObject(req);
+  const token = typeof body.token === "string" ? body.token.trim() : "";
+  if (!token) throw new HttpError(400, "missing token");
+
+  const admin = env.API_TOKEN ?? "";
+  if (admin && (await timingSafeEqual(token, admin))) {
+    if (!tokenUsable(env)) {
+      return applyAuthHeaders(
+        json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503),
+      );
+    }
+    const name = deviceName(body.name || "Web UI");
+    const created = await createDevice(env, name, "admin-token", "full");
+    await afterResponse(
+      ctx,
+      notifyNewDevice(env, { id: created.device_id, name: created.device_name, scope: "full", approvedBy: "admin-token", ip: clientKey(req) }),
+    );
+    const res = json({
+      ok: true,
+      minted: true,
+      auth: { kind: "device", device_id: created.device_id, device_name: created.device_name, scope: "full", via: "cookie" },
+    });
+    setSessionCookies(req, res, created.token, true);
+    return applyAuthHeaders(res);
+  }
+
+  const dev = await lookupDeviceByToken(env, token);
+  if (dev) {
+    const res = json({
+      ok: true,
+      minted: false,
+      auth: { kind: "device", device_id: dev.id, device_name: dev.name, scope: dev.scope, via: "cookie" },
+    });
+    setSessionCookies(req, res, token, false);
+    return applyAuthHeaders(res);
+  }
+
+  return applyAuthHeaders(json({ error: "invalid token" }, 401));
+}
+
+/** POST /auth/pair/start {email, name?}: starts web pairing only if caller knows a trusted ACCESS_EMAILS address or AGENT_EMAIL. */
+async function handleAuthPairStart(req: Request, env: Env): Promise<Response> {
+  if (!isSameOrigin(req)) return applyAuthHeaders(json({ error: "cross-origin request blocked", code: "CSRF" }, 403));
+  const body = await jsonObject(req);
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  if (!email || !email.includes("@")) throw new HttpError(400, "enter your access email or the agent's email address");
+  const known = ownAddress(env, email) !== null || matchesList(email, parseList(env.ACCESS_EMAILS));
+  if (!known) {
+    return applyAuthHeaders(json({ error: "unrecognized email — enter your access email or the agent's email address" }, 403));
+  }
+  return applyAuthHeaders(await pairStart(req, env, body));
+}
+
+/** POST /auth/logout {revoke?}: clear the session cookie, revoking web-minted devices (or when revoke: true) along with their webhooks. */
+async function handleAuthLogout(req: Request, env: Env): Promise<Response> {
+  if (!isSameOrigin(req)) return applyAuthHeaders(json({ error: "cross-origin request blocked", code: "CSRF" }, 403));
+  const body = await jsonObject(req);
+  const cookieToken = getCookie(req, sessionCookieName(req));
+  const isWebMinted = getCookie(req, webMarkerCookieName(req)) === "1";
+  const shouldRevoke = body.revoke === true || (body.revoke !== false && isWebMinted);
+  let revoked = false;
+  if (shouldRevoke && cookieToken.startsWith(DEVICE_PREFIX)) {
+    const row = await db(env).first<{ id: string }>(`SELECT id FROM devices WHERE token_hash = ?`, await sha256Hex(cookieToken));
+    if (row) {
+      await db(env).batch([`DELETE FROM webhooks WHERE device_id = ?`, row.id], [`DELETE FROM devices WHERE id = ?`, row.id]);
+      revoked = true;
+    }
+  }
+  const res = json({ ok: true, revoked });
+  clearSessionCookies(req, res);
+  return applyAuthHeaders(res);
+}
+
 // ---------------------------------------------------------------- public routes
 
-/** Unauthenticated: setup page, installer, and the CLI and skill bundled with this Worker. */
+/** Unauthenticated: setup page, hosted UI, auth/pairing endpoints, installer, CLI, and skill. */
 async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (req.method === "POST" && (path === "/pair/start" || path === "/pair/poll")) {
+  if (
+    req.method === "POST" &&
+    (path === "/pair/start" ||
+      path === "/pair/poll" ||
+      path === "/auth/login" ||
+      path === "/auth/logout" ||
+      path === "/auth/pair/start" ||
+      path === "/auth/pair/poll")
+  ) {
+    if (path.startsWith("/auth/") && !hostedUiEnabled(env)) return json({ error: "not found" }, 404);
     try {
-      return path === "/pair/start" ? await pairStart(req, env) : await pairPoll(req, env, ctx);
+      if (path === "/pair/start") return await pairStart(req, env);
+      if (path === "/pair/poll") return await pairPoll(req, env, ctx, false);
+      if (path === "/auth/pair/start") return await handleAuthPairStart(req, env);
+      if (path === "/auth/pair/poll") {
+        if (!isSameOrigin(req)) return applyAuthHeaders(json({ error: "cross-origin request blocked", code: "CSRF" }, 403));
+        return applyAuthHeaders(await pairPoll(req, env, ctx, true));
+      }
+      if (path === "/auth/login") return await handleAuthLogin(req, env, ctx);
+      return await handleAuthLogout(req, env);
     } catch (e: any) {
-      if (e instanceof HttpError) return json({ error: e.message, code: e.code }, e.status);
-      if (e instanceof SyntaxError) return json({ error: `bad JSON body: ${e.message}` }, 400);
+      if (e instanceof HttpError) return applyAuthHeaders(json({ error: e.message, code: e.code }, e.status));
+      if (e instanceof SyntaxError) return applyAuthHeaders(json({ error: `bad JSON body: ${e.message}` }, 400));
       console.error(e);
-      return json({ error: String(e?.message ?? e) }, 500);
+      const msg = path.startsWith("/auth/") ? "internal error" : String(e?.message ?? e);
+      return applyAuthHeaders(json({ error: msg }, 500));
     }
   }
   if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "not found" }, 404);
@@ -2418,6 +2734,28 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
       return text(SKILL, "text/markdown", { "x-clanker-mail-skill": v.skill });
     case "/health":
       return text("ok\n", "text/plain");
+    case "/auth/info": {
+      if (!hostedUiEnabled(env)) return json({ error: "not found" }, 404);
+      return applyAuthHeaders(
+        json({
+          pairing: pairingAvailable(env),
+          token_login: true,
+          access_sso: !!accessConfig(env),
+          hosted_ui: true,
+        }),
+      );
+    }
+    case "/ui": {
+      if (!hostedUiEnabled(env)) return json({ error: "not found" }, 404);
+      const scriptHash = await uiScriptCspHash();
+      const csp = `default-src 'self'; script-src '${scriptHash}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+      return text(UI_HTML, "text/html", {
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": csp,
+      });
+    }
     case "/": {
       // Settings checks only: nothing about mail, and no database reads for unauthenticated visitors.
       const secrets = `<a href="${DASHBOARD.workers}" target="_blank" rel="noopener">Workers &amp; Pages ↗</a> → this Worker → <b>Settings → Variables and Secrets</b>`;
@@ -2432,7 +2770,7 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
           ok: validPrimaryEmail(env) && !/@(agent\.)?example\.com$/i.test(primaryEmail(env)),
           fix: `Set the <code>AGENT_EMAIL</code> secret, for example <code>claude@agent.yourdomain.com</code>: ${secrets}.`,
         },
-      ]);
+      ], { hostedUi: hostedUiEnabled(env) });
       return text(page, "text/html");
     }
   }
@@ -2482,6 +2820,8 @@ export default {
     const v = await bundleVersions();
     res.headers.set("x-clanker-mail-cli", v.cli);
     res.headers.set("x-clanker-mail-skill", v.skill);
+    res.headers.set("x-content-type-options", "nosniff");
+    res.headers.set("cache-control", "no-store");
     return res;
   },
 

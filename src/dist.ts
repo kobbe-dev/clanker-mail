@@ -8,7 +8,7 @@ import SETUP_HTML from "./setup.html";
 
 // Inline cli/ui.html so the installed ~/.local/bin/clanker-mail stays a single self-contained file.
 export const CLI = CLI_SRC.replace('"__CLANKER_MAIL_UI_HTML__"', () => JSON.stringify(UI_HTML));
-export { SKILL };
+export { SKILL, UI_HTML };
 
 /** First 12 hex chars of the SHA-256 of the text's UTF-8 bytes. The CLI hashes its own file the same way. */
 async function shortHash(text: string): Promise<string> {
@@ -19,6 +19,19 @@ async function shortHash(text: string): Promise<string> {
 let versions: Promise<{ cli: string; skill: string }> | undefined;
 export function bundleVersions(): Promise<{ cli: string; skill: string }> {
   return (versions ??= Promise.all([shortHash(CLI), shortHash(SKILL)]).then(([cli, skill]) => ({ cli, skill })));
+}
+
+let uiScriptHash: Promise<string> | undefined;
+/** Base64 SHA-256 hash of cli/ui.html's single inline <script> block, for a strict script-src CSP without 'unsafe-inline'. */
+export function uiScriptCspHash(): Promise<string> {
+  return (uiScriptHash ??= (async () => {
+    const m = UI_HTML.match(/<script>([\s\S]*?)<\/script>/);
+    if (!m) throw new Error("cli/ui.html is missing its inline <script> block");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(m[1]));
+    let bin = "";
+    for (const b of new Uint8Array(digest)) bin += String.fromCharCode(b);
+    return `sha256-${btoa(bin)}`;
+  })());
 }
 
 /** install.sh with this Worker's URL filled in, so it downloads from here and logs in to this Worker. */
@@ -51,7 +64,11 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 /**
  * Public setup page. Unauthenticated, so it shows only whether settings are present, never their values.
  */
-export function setupPage(origin: string, checks: { label: string; ok: boolean; fix: string }[]): string {
+export function setupPage(
+  origin: string,
+  checks: { label: string; ok: boolean; fix: string }[],
+  opts: { hostedUi?: boolean } = {},
+): string {
   const ready = checks.every((c) => c.ok);
   const name = workerName(new URL(origin).hostname);
   const worker = name ? `<code>${esc(name)}</code> (this Worker)` : "this Worker";
@@ -77,6 +94,8 @@ export function setupPage(origin: string, checks: { label: string; ok: boolean; 
     LINK_PLANS: go(DASHBOARD.plans, "Workers Paid plan"),
     LINK_ROUTING: go(DASHBOARD.routing, "Email Routing"),
     WORKER: worker,
+    UI_BUTTON: opts.hostedUi === false ? "" : '<a class="ui-btn" href="/ui">Open Web UI →</a>',
+    UI_LINK: opts.hostedUi === false ? "" : ' · Web UI: <a href="/ui">/ui</a>',
   };
   return SETUP_HTML.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (Object.hasOwn(vars, k) ? vars[k] : m));
 }
