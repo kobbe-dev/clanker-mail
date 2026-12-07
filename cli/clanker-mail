@@ -67,8 +67,8 @@ Setup
   clanker-mail setup-check [--to ADDR]         Check sending and receiving end to end (you reply to a test mail)
   clanker-mail update                          Check for a newer Worker release and show how to update
 
-Every address on the Worker's domain lands in this inbox; --to ADDR filters by it (including +tags),
---as ADDR sends from it. Replies go out from the address the mail came to.
+Every address routed to this Worker lands in this inbox; --to ADDR filters by it (including +tags),
+--as ADDR sends from any configured sender/domain. Replies go out from the address the mail came to.
 BODY: trailing arguments (put -- before them if a word starts with -), --body "text", --body-file
 path, or stdin via --body -. --html-file path adds an HTML part. --json prints compact JSON.
 `;
@@ -2348,7 +2348,7 @@ When you build static assets (e.g. \`dist/\`), serve them directly with \`clanke
 
 Note: \`POST\` and \`PATCH\` requests to \`/api/*\` must include \`content-type: application/json\`.
 
-- \`GET /api/status\` — \`{ address, unread, unread_trusted, received, sent, drafts, recipients_24h, daily_send_limit, access_emails, allowed_recipients, sending_disabled, api_version, features, auth }\`
+- \`GET /api/status\` — \`{ address, addresses, unread, unread_trusted, received, sent, drafts, recipients_24h, daily_send_limit, access_emails, allowed_recipients, sending_disabled, api_version, features, auth }\`
 - \`GET /api/messages\` — query params: \`folder=inbox|sent|archived|trash|all\`, \`unread=1\`, \`trusted=1\`, \`has_attachment=1\`, \`q=\`, \`from=\`, \`to=\`, \`subject=\`, \`since=\`, \`cursor=\`, \`limit=\`, \`wait_ms=\` (up to 60000; long-polls until a matching message arrives). Returns \`{ messages, next_cursor? }\`.
 - \`GET /api/messages/:id[?peek=1]\` — full message (marks read unless \`peek=1\`).
 - \`PATCH /api/messages/:id\` — \`{ is_read?, archived?, deleted? }\`.
@@ -2412,6 +2412,7 @@ async function main() {
       const s = await getStatus();
       if (opts.json || opts.json_full) return console.log(JSON.stringify(s, null, opts.json_full ? 2 : 0));
       console.log(`${bold(s.address)}`);
+      if (s.addresses?.length > 1) console.log(dim(`send as: ${s.addresses.slice(1).join(", ")}`));
       const draftsPart = s.drafts ? `   drafts: ${s.drafts}` : "";
       console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}${draftsPart}`);
       console.log(

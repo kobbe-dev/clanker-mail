@@ -31,7 +31,7 @@ Click **Deploy to Cloudflare** above, leave the Git repo and build/deploy comman
 
 | Setting | Example | What it does |
 |---|---|---|
-| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's email address. Use a subdomain to keep it separate from your main mail. |
+| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's email address (use a subdomain to keep it separate from your main mail). Optionally add comma-separated extra addresses or `@domain.com`s to send/reply as from other domains. |
 | `ACCESS_EMAILS` | `you@gmail.com` | Your own email(s) or `@yourdomain.com`. Used to approve logins by email and mark your mail as trusted. |
 
 When it finishes, open your Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) — it has a live checklist, direct links to the two dashboard steps below, and your exact install command.

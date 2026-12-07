@@ -398,7 +398,7 @@ interface SendBody {
   html?: string;
   reply_to_id?: string; // our message id to reply to
   reply_all?: boolean;
-  from?: string; // another address on AGENT_EMAIL's domain, e.g. research@ or claude+signup@
+  from?: string; // another address on AGENT_EMAIL's domain or configured extra senders, e.g. research@ or bot@other.com
   forward_id?: string; // our message id to forward
   include_attachments?: boolean; // forward only, default true
   attachments?: AttachmentIn[];
@@ -435,31 +435,131 @@ function asList(v: unknown): string[] {
 
 const ATEXT = "[a-z0-9!#$%&'*/=?^_`{|}~+-]";
 const LOCAL_RE = new RegExp(`^${ATEXT}+(\\.${ATEXT}+)*$`); // dot-atom local part (RFC 5322)
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+function normDomain(d: string): string | null {
+  const s = d.trim().toLowerCase().replace(/\.+$/, "");
+  return s && s.length <= 253 && DOMAIN_RE.test(s) ? s : null;
+}
+
+function normPlainAddr(addr: string): [string, string] | null {
+  const parts = addr.trim().toLowerCase().split("@");
+  if (parts.length !== 2) return null;
+  const [local, rawDomain] = parts;
+  const domain = normDomain(rawDomain);
+  if (!local || local.length > 64 || !LOCAL_RE.test(local) || !domain) return null;
+  return [local, domain];
+}
+
+/** Primary agent email address (first entry of AGENT_EMAIL), preserving case for display. */
+function primaryEmail(env: Env): string {
+  return setting(env.AGENT_EMAIL).split(",").map((s) => s.trim()).find(Boolean) ?? "";
+}
+
+/** True when the primary AGENT_EMAIL entry is a valid plain user@domain address. */
+function validPrimaryEmail(env: Env): boolean {
+  return normPlainAddr(primaryEmail(env)) !== null;
+}
+
+/** Valid, normalized, deduplicated sender entries from AGENT_EMAIL (empty if primary is invalid). */
+function agentEntries(env: Env): string[] {
+  const raw = parseList(env.AGENT_EMAIL);
+  if (!raw.length) return [];
+  const primary = normPlainAddr(raw[0]);
+  if (!primary) return [];
+  const out = [`${primary[0]}@${primary[1]}`];
+  const seen = new Set(out);
+  for (let i = 1; i < raw.length; i++) {
+    const e = raw[i];
+    if (e.startsWith("@")) {
+      const d = normDomain(e.slice(1));
+      if (d && !seen.has(`@${d}`)) (seen.add(`@${d}`), out.push(`@${d}`));
+    } else {
+      const p = normPlainAddr(e);
+      if (p) {
+        const norm = `${p[0]}@${p[1]}`;
+        if (!seen.has(norm)) (seen.add(norm), out.push(norm));
+      }
+    }
+  }
+  return out;
+}
 
 /**
- * `addr` lowercased if it is a plain address on AGENT_EMAIL's domain, else null. Any such address can
- * send: an Email Routing catch-all delivers every address on the domain to this Worker.
+ * `addr` lowercased if it is a valid plain address the Worker is allowed to send as, else null.
+ * - Any address on the primary AGENT_EMAIL's domain is allowed (an Email Routing catch-all delivers
+ *   every address on that domain to this Worker).
+ * - Additional comma-separated entries in AGENT_EMAIL allow either:
+ *   - `@domain`: any valid address on `domain`
+ *   - `user@domain`: `user@domain` itself, or `user+tag@domain` (unless the entry already has a `+tag`).
  */
 function ownAddress(env: Env, addr: unknown): string | null {
   if (typeof addr !== "string") return null;
-  const parts = addr.trim().toLowerCase().split("@");
-  const domain = setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
-  const ok = parts.length === 2 && domain && parts[1] === domain && parts[0].length <= 64 && LOCAL_RE.test(parts[0]);
-  return ok ? parts.join("@") : null;
+  const parsed = normPlainAddr(addr);
+  if (!parsed) return null;
+  const [local, domain] = parsed;
+
+  const entries = agentEntries(env);
+  if (!entries.length) return null;
+
+  if (domain === entries[0].split("@")[1]) return `${local}@${domain}`;
+
+  for (let i = 1; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.startsWith("@")) {
+      if (domain === e.slice(1)) return `${local}@${domain}`;
+    } else {
+      const [el, ed] = e.split("@");
+      if (domain === ed && (local === el || (!el.includes("+") && local.startsWith(`${el}+`)))) {
+        return `${local}@${domain}`;
+      }
+    }
+  }
+  return null;
 }
 
-/** Display name for outbound mail: FROM_NAME if set, else capitalized local-part of AGENT_EMAIL. */
+/**
+ * Denylist check for pairing self-approval and self-mail guards: true for any ownAddress(), plus any
+ * address (even with a non-dot-atom/quoted local part) whose domain is an owned domain.
+ */
+function isOwnAddress(env: Env, addr: unknown): boolean {
+  if (typeof addr !== "string") return false;
+  if (ownAddress(env, addr)) return true;
+  const at = addr.lastIndexOf("@");
+  const domain = at > 0 ? normDomain(addr.slice(at + 1)) : null;
+  if (!domain) return false;
+  const entries = agentEntries(env);
+  if (!entries.length) return false;
+  if (domain === entries[0].split("@")[1]) return true;
+  return entries.slice(1).some((e) => e.startsWith("@") && domain === e.slice(1));
+}
+
+/** Human-readable summary of allowed sender patterns for SENDER_NOT_ALLOWED errors. */
+function allowedSendersLabel(env: Env): string {
+  const entries = agentEntries(env);
+  const primaryDomain = entries[0]?.split("@")[1];
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string) => {
+    if (!seen.has(s)) (seen.add(s), parts.push(s));
+  };
+  if (primaryDomain) add(`@${primaryDomain}`);
+  for (let i = 1; i < entries.length; i++) add(entries[i]);
+  return parts.length === 1 ? `an address ${parts[0]}` : parts.join(", ");
+}
+
+/** Display name for outbound mail: FROM_NAME if set, else capitalized local-part of primary AGENT_EMAIL. */
 function fromName(env: Env): string {
   const name = setting(env.FROM_NAME);
   if (name) return name;
-  const local = setting(env.AGENT_EMAIL).split("@")[0]?.split("+")[0] ?? "";
+  const local = primaryEmail(env).split("@")[0]?.split("+")[0] ?? "";
   return local ? local[0].toUpperCase() + local.slice(1) : "Agent";
 }
 
-/** Adds `delivered_to` when mail went to an address other than AGENT_EMAIL (lists drop envelope_to). */
+/** Adds `delivered_to` when mail went to an address other than the primary AGENT_EMAIL (lists drop envelope_to). */
 function withDelivered(env: Env, r: Row): Row {
   const to = r.envelope_to;
-  return to && to !== setting(env.AGENT_EMAIL).toLowerCase() ? { ...r, delivered_to: to } : r;
+  return to && to !== primaryEmail(env).toLowerCase() ? { ...r, delivered_to: to } : r;
 }
 
 /** Optional rolling 24h recipient limit. Unset / 0 / "none" / "unlimited" = null (no limit). */
@@ -637,14 +737,13 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   let threadId: string | null = null;
   let forwardedFrom: string | null = null;
   const headers: Record<string, string> = {};
-  const fromAddress = setting(env.AGENT_EMAIL);
-  if (!fromAddress.includes("@")) throw new HttpError(500, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
+  const fromAddress = primaryEmail(env);
+  if (!validPrimaryEmail(env)) throw new HttpError(500, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
   let self = fromAddress.toLowerCase();
   if (body.from !== undefined && body.from !== null && body.from !== "") {
     const own = ownAddress(env, body.from);
     if (!own) {
-      const domain = self.split("@")[1];
-      throw new HttpError(403, `can only send from an address @${domain}, not '${body.from}'`, "SENDER_NOT_ALLOWED");
+      throw new HttpError(403, `can only send from ${allowedSendersLabel(env)}, not '${body.from}'`, "SENDER_NOT_ALLOWED");
     }
     self = own;
   }
@@ -692,13 +791,13 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
           : JSON.parse(orig.to_addrs);
     }
     if (body.reply_all && !cc.length) {
-      // Never cc ourselves: with a catch-all, every address on our domain is ours.
-      const domain = `@${self.split("@")[1]}`;
+      // Never cc ourselves: drop any address we can send as, plus the inbound delivery address.
+      const delivered = orig.direction === "in" ? orig.envelope_to?.toLowerCase() : null;
       const others = [...JSON.parse(orig.to_addrs), ...JSON.parse(orig.cc_addrs)] as string[];
       const seen = new Set(to.map((a) => a.toLowerCase()));
       cc = others.filter((a) => {
         const lower = a.toLowerCase();
-        if (lower.endsWith(domain) || seen.has(lower)) return false;
+        if (lower === delivered || ownAddress(env, lower) || seen.has(lower)) return false;
         seen.add(lower);
         return true;
       });
@@ -969,7 +1068,8 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     const s = msgRows[0] as Row | undefined;
     const draftRow = draftRows[0] as { n: number } | undefined;
     return json({
-      address: setting(env.AGENT_EMAIL),
+      address: primaryEmail(env),
+      addresses: agentEntries(env),
       worker_version: pkg.version,
       api_version: API_VERSION,
       features: FEATURES,
@@ -1209,7 +1309,7 @@ function deviceName(v: unknown): string {
 }
 
 function pairingAvailable(env: Env): boolean {
-  return parseList(env.ACCESS_EMAILS).length > 0 && setting(env.AGENT_EMAIL).includes("@");
+  return parseList(env.ACCESS_EMAILS).length > 0 && validPrimaryEmail(env);
 }
 
 async function authenticate(req: Request, env: Env): Promise<Caller | Response> {
@@ -1262,15 +1362,16 @@ async function createDevice(env: Env, name: string, approvedBy: string) {
  */
 async function notifyNewDevice(env: Env, d: { id: string; name: string; approvedBy: string; ip?: string | null }) {
   try {
-    const own = "@" + setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
+    if (!validPrimaryEmail(env)) return;
+    const primary = primaryEmail(env);
     const to = [d.approvedBy.toLowerCase(), ...parseList(env.ACCESS_EMAILS)]
-      .find((a) => a.includes("@") && !a.startsWith("@") && !a.endsWith(own));
+      .find((a) => a.includes("@") && !a.startsWith("@") && !isOwnAddress(env, a));
     if (!to || allowedRecipients(env)?.length === 0) return;
     const how = d.approvedBy === "admin-token" ? "the admin token (API_TOKEN)" : `an email from ${d.approvedBy}`;
     await env.EMAIL.send({
-      from: { email: setting(env.AGENT_EMAIL), name: fromName(env) },
+      from: { email: primary, name: fromName(env) },
       to: [to],
-      subject: `New machine logged in to ${setting(env.AGENT_EMAIL)}`,
+      subject: `New machine logged in to ${primary}`,
       text:
         `A machine just logged in to your agent's mailbox.\n\n` +
         `  Name:        ${d.name} (the machine picks its own name)\n` +
@@ -1316,7 +1417,7 @@ function clientKey(req: Request): string {
 
 /** POST /pair/start {name}: unauthenticated. Returns the code to email and a secret to poll with. */
 async function pairStart(req: Request, env: Env): Promise<Response> {
-  if (!setting(env.AGENT_EMAIL).includes("@")) {
+  if (!validPrimaryEmail(env)) {
     throw new HttpError(409, "email login needs the Worker's AGENT_EMAIL secret to be set", "NOT_CONFIGURED");
   }
   if (!pairingAvailable(env)) {
@@ -1358,7 +1459,7 @@ async function pairStart(req: Request, env: Env): Promise<Response> {
     return json({
       code: showCode(code),
       poll_secret: secret,
-      address: setting(env.AGENT_EMAIL),
+      address: primaryEmail(env),
       device_name: name,
       expires_at: expires,
       interval_ms: PAIR_POLL_MS,
@@ -1446,7 +1547,7 @@ async function claimPairing(env: Env, hash: string, ctx?: ExecutionContext): Pro
       device_name: claimed.device_name,
       token,
       approved_by: claimed.approved_by,
-      address: setting(env.AGENT_EMAIL),
+      address: primaryEmail(env),
     });
   }
   return null;
@@ -1474,8 +1575,7 @@ async function approvePairing(env: Env, fromAddr: string, parsed: Email): Promis
     const a = flatten(addressParser(h.value));
     if (a.length !== 1 || a[0].address.toLowerCase() !== froms[0].address.toLowerCase()) return false;
   }
-  const ownDomain = setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
-  if (!ownDomain || fromAddr.trim().toLowerCase().split("@").pop() === ownDomain) return false;
+  if (!validPrimaryEmail(env) || isOwnAddress(env, fromAddr)) return false;
   const code = (m[1] + m[2]).toUpperCase();
   const now = Date.now();
   try {
@@ -1520,14 +1620,13 @@ const CHECK_SUBJECT = /setup check ([A-HJ-NP-Z2-9]{4})-?([A-HJ-NP-Z2-9]{4})\b/i;
 async function setupCheckRecipient(env: Env, who: Caller, requested: unknown): Promise<string> {
   const trusted = parseList(env.ACCESS_EMAILS);
   const exact = trusted.filter((e) => !e.startsWith("@"));
-  const ownDomain = "@" + setting(env.AGENT_EMAIL).toLowerCase().split("@")[1];
   let approvedBy: string | null = null;
   if (who.kind === "device") {
     const d = await db(env).first<{ approved_by: string }>(`SELECT approved_by FROM devices WHERE id = ?`, who.id);
     if (d?.approved_by.includes("@")) approvedBy = d.approved_by.toLowerCase();
   }
   const ok = (a: string | null): a is string =>
-    !!a && !a.endsWith(ownDomain) && (exact.includes(a) || (a === approvedBy && matchesList(a, trusted)));
+    !!a && !isOwnAddress(env, a) && (exact.includes(a) || (a === approvedBy && matchesList(a, trusted)));
   if (requested !== undefined && requested !== null && requested !== "") {
     const a = String(requested).trim().toLowerCase();
     if (ok(a)) return a;
@@ -1551,7 +1650,7 @@ function setupCheckView(env: Env, r: Row): Row {
   return {
     id: r.id,
     to: r.to_addr,
-    from: setting(env.AGENT_EMAIL),
+    from: primaryEmail(env),
     status: r.replied_at ? "replied" : r.expires_at <= now ? "expired" : "waiting",
     created_at: r.created_at,
     expires_at: r.expires_at,
@@ -1572,7 +1671,7 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
     return json(setupCheckView(env, r));
   }
   if (req.method !== "POST" || id) throw new HttpError(404, `no route ${req.method} ${new URL(req.url).pathname}`);
-  if (!setting(env.AGENT_EMAIL).includes("@")) throw new HttpError(409, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
+  if (!validPrimaryEmail(env)) throw new HttpError(409, "AGENT_EMAIL is not set on the Worker", "NOT_CONFIGURED");
   const body = await jsonObject(req);
   const to = await setupCheckRecipient(env, who, body.to);
 
@@ -1914,7 +2013,7 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
         },
         {
           label: "Agent email",
-          ok: setting(env.AGENT_EMAIL).includes("@") && !/@(agent\.)?example\.com$/i.test(setting(env.AGENT_EMAIL)),
+          ok: validPrimaryEmail(env) && !/@(agent\.)?example\.com$/i.test(primaryEmail(env)),
           fix: `Set the <code>AGENT_EMAIL</code> secret, for example <code>claude@agent.yourdomain.com</code>: ${secrets}.`,
         },
       ]);

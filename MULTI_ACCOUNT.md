@@ -14,7 +14,7 @@ Status (2026-12-06): **implemented** as "addresses, not mailboxes". A fuller per
 
 - **A per-agent default view and send quota.** Every agent sees the whole inbox, and one agent can use up the shared `DAILY_SEND_LIMIT`. If several agents share a deployment, the next step is an optional `CLANKER_MAIL_ADDRESS` (a default for `--to` and `--as`); the mailbox design is the fuller option.
 - **One copy per message.** Mail sent to two of our addresses is stored once per address (inbound dedup is per message id *and* delivered address), so it shows twice in the inbox. That keeps `--to` and reply-from-address right for each copy.
-- **More than one domain per deployment.** Use a separate Worker for another domain.
+- **Multiple domains per deployment:** supported via comma-separated `AGENT_EMAIL` entries (first entry is the primary address whose whole domain can send; additional entries can be exact `user@other.com` addresses including `+tags`, or `@other.com` for any address on that domain). Each sending domain still needs to be onboarded in Cloudflare Email Sending.
 
 ## Why separate addresses at all
 

@@ -1761,3 +1761,33 @@ test("update: detects newer upstream release and prints update instructions", as
     fs.rmSync(tmpCfg, { recursive: true, force: true });
   }
 });
+
+test("status shows extra configured senders when addresses has multiple entries", async () => {
+  await withAuthWorker(
+    {
+      "GET /api/status": [
+        200,
+        {
+          address: SELF,
+          addresses: [SELF, "bot@company.com", "@agent.other.org"],
+          unread: 0,
+          unread_trusted: 0,
+          received: 0,
+          sent: 0,
+          recipients_24h: 0,
+          daily_send_limit: null,
+          access_emails: [],
+          allowed_recipients: [],
+          api_version: 6,
+          features: ["addresses"],
+        },
+      ],
+    },
+    async ({ w, go }) => {
+      const r = await go(["status"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, new RegExp(SELF));
+      assert.match(r.out, /send as: bot@company\.com, @agent\.other\.org/);
+    },
+  );
+});

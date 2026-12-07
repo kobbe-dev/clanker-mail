@@ -7,7 +7,7 @@
   "observability": { "enabled": true },
 
   // Required secrets prompted by the Deploy button or `npx wrangler secret put`:
-  //   AGENT_EMAIL    the address the agent sends from and receives at (e.g. claude@agent.yourdomain.com)
+  //   AGENT_EMAIL    the agent's email address, plus optional comma-separated extra addresses or "@domain"s to send as (e.g. claude@agent.yourdomain.com, bot@other.com, @agent.third.com)
   //   ACCESS_EMAILS  your own email(s) or "@domain.com" to approve logins and mark inbound mail trusted
   //
   // Optional settings (not prompted on deploy; add in Worker Settings > Variables and Secrets if needed):

@@ -108,3 +108,210 @@ describe("addresses: sending", () => {
     expect(sent[0].cc).toEqual(["pal@example.net", `x@sub.${DOMAIN}`]);
   });
 });
+
+describe("addresses: multi-domain AGENT_EMAIL", () => {
+  const MULTI = `${SELF_ADDR}, Bot@company.com, @agent.other.org, ops+ci@tagged.org`;
+  const base = { to: "a@example.net", subject: "s", text: "t" };
+
+  beforeEach(() => clearDb(makeEnv().env));
+
+  it("uses the first entry as primary address and allows extra addresses (+tags) and @domains", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
+    const st = await apiJson(env, "GET", "/api/status");
+    expect(st.address).toBe(SELF_ADDR);
+    expect(st.addresses).toEqual([SELF_ADDR, "bot@company.com", "@agent.other.org", "ops+ci@tagged.org"]);
+
+    // Default sends from primary.
+    const d = await apiJson(env, "POST", "/api/send", base);
+    expect([d.__status, d.from]).toEqual([200, SELF_ADDR]);
+
+    // Allowed: primary domain, exact extra address, +tag of exact extra address, any address on @domain, exact tagged entry.
+    for (const from of [
+      `research@${DOMAIN}`,
+      "bot@company.com",
+      "Bot+alerts@company.com",
+      "sales+promo@agent.other.org",
+      "ops+ci@tagged.org",
+    ]) {
+      const r = await apiJson(env, "POST", "/api/send", { ...base, from });
+      expect([from, r.__status, r.from]).toEqual([from, 200, from.toLowerCase()]);
+    }
+    expect(sent.length).toBe(6);
+
+    // Refused: other local-part on exact-address domain, subdomain of @domain, different tag on tagged entry, unconfigured domain.
+    for (const from of [
+      "ceo@company.com",
+      "bot2@company.com",
+      "x@sub.agent.other.org",
+      "ops@tagged.org",
+      "ops+other@tagged.org",
+      "me@unconfigured.example",
+    ]) {
+      const r = await apiJson(env, "POST", "/api/send", { ...base, from });
+      expect([from, r.__status, r.code]).toEqual([from, 403, "SENDER_NOT_ALLOWED"]);
+    }
+    expect(sent.length).toBe(6);
+  });
+
+  it("replies from extra configured addresses/domains and falls back to primary for unconfigured domains", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
+
+    const m1 = await receive(env, "bot+support@company.com");
+    const r1 = await apiJson(env, "POST", "/api/send", { reply_to_id: m1.id, text: "hi" });
+    expect([r1.__status, r1.from]).toEqual([200, "bot+support@company.com"]);
+
+    const m2 = await receive(env, "hello@agent.other.org");
+    const r2 = await apiJson(env, "POST", "/api/send", { reply_to_id: m2.id, text: "hi" });
+    expect([r2.__status, r2.from]).toEqual([200, "hello@agent.other.org"]);
+
+    // Inbound on an unconfigured domain is still stored, and replying falls back to primary AGENT_EMAIL.
+    const m3 = await receive(env, "alias@unconfigured.example");
+    const r3 = await apiJson(env, "POST", "/api/send", { reply_to_id: m3.id, text: "hi" });
+    expect([r3.__status, r3.from]).toEqual([200, SELF_ADDR]);
+    expect(sent.map((m) => m.from.email)).toEqual(["bot+support@company.com", "hello@agent.other.org", SELF_ADDR]);
+  });
+
+  it("reply-all drops all configured own addresses/domains from Cc but keeps non-owned addresses on shared domains", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
+    const raw = eml({ from: "Client <client@example.net>" }).replace(
+      `To: ${SELF_ADDR}`,
+      `To: bot@company.com, sales@agent.other.org\r\nCc: bot+x@company.com, research@${DOMAIN}, ceo@company.com, pal@example.org`,
+    );
+    await deliver(env, raw, { from: "client@example.net", to: "bot@company.com" });
+    const m = await latest(env);
+    const r = await apiJson(env, "POST", "/api/send", { reply_to_id: m.id, reply_all: true, text: "ok" });
+    expect([r.__status, r.from]).toEqual([200, "bot@company.com"]);
+    expect(sent[0].cc).toEqual(["ceo@company.com", "pal@example.org"]);
+  });
+
+  it("blocks pairing self-approval from extra configured senders while allowing non-owned addresses on shared domains", async () => {
+    const { env } = makeEnv({
+      AGENT_EMAIL: MULTI,
+      ACCESS_EMAILS: "@company.com, @agent.other.org",
+    });
+    const startRes = await apiJson(env, "POST", "/pair/start", { name: "box" });
+    expect(startRes.address).toBe(SELF_ADDR);
+
+    // Extra exact address and extra @domain cannot self-approve.
+    for (const from of ["bot@company.com", "bot+x@company.com", "anyone@agent.other.org"]) {
+      await deliver(env, eml({ from, subject: startRes.code }), { from, to: SELF_ADDR });
+      const poll = await apiJson(env, "POST", "/pair/poll", { poll_secret: startRes.poll_secret });
+      expect([from, poll.status]).toEqual([from, "pending"]);
+    }
+
+    // A non-owned address on company.com CAN still approve since the agent cannot send as ceo@company.com.
+    await deliver(env, eml({ from: "ceo@company.com", subject: startRes.code }), {
+      from: "ceo@company.com",
+      to: SELF_ADDR,
+    });
+    const approved = await apiJson(env, "POST", "/pair/poll", { poll_secret: startRes.poll_secret });
+    expect(approved.status).toBe("approved");
+    expect(approved.address).toBe(SELF_ADDR);
+  });
+
+  it("setup-check refuses extra configured senders as recipient and sends from primary", async () => {
+    const { env, sent } = makeEnv({
+      AGENT_EMAIL: MULTI,
+      ACCESS_EMAILS: "bot@company.com, ceo@company.com",
+    });
+    const bad = await apiJson(env, "POST", "/api/setup-check", { to: "bot@company.com" });
+    expect([bad.__status, bad.code]).toEqual([400, "SETUP_CHECK_RECIPIENT"]);
+
+    const ok = await apiJson(env, "POST", "/api/setup-check", {});
+    expect([ok.__status, ok.from, ok.to]).toEqual([201, SELF_ADDR, "ceo@company.com"]);
+    expect(sent[0].from.email).toBe(SELF_ADDR);
+  });
+
+  it("reply-all drops unconfigured inbound envelope_to from Cc", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
+    const raw = eml({ from: "Client <client@example.net>" }).replace(
+      `To: ${SELF_ADDR}`,
+      `To: alias@unconfigured.example\r\nCc: pal@example.org`,
+    );
+    await deliver(env, raw, { from: "client@example.net", to: "alias@unconfigured.example" });
+    const m = await latest(env);
+    const r = await apiJson(env, "POST", "/api/send", { reply_to_id: m.id, reply_all: true, text: "ok" });
+    expect([r.__status, r.from]).toEqual([200, SELF_ADDR]);
+    expect(sent[0].cc).toEqual(["pal@example.org"]);
+  });
+
+  it("blocks non-dot-atom local parts on owned domains from approving pairing", async () => {
+    const { env } = makeEnv({
+      AGENT_EMAIL: MULTI,
+      ACCESS_EMAILS: `@${DOMAIN}, @agent.other.org`,
+    });
+    const startRes = await apiJson(env, "POST", "/pair/start", { name: "box" });
+    for (const from of [`"bot"@${DOMAIN}`, `"x"@agent.other.org`]) {
+      await deliver(env, eml({ from, subject: startRes.code }), { from, to: SELF_ADDR });
+      const poll = await apiJson(env, "POST", "/pair/poll", { poll_secret: startRes.poll_secret });
+      expect([from, poll.status]).toEqual([from, "pending"]);
+    }
+  });
+
+  it("normalizes, deduplicates, and filters malformed AGENT_EMAIL entries and trailing dots", async () => {
+    const { env } = makeEnv({
+      AGENT_EMAIL: ` , Claude@${DOMAIN}., bot@company.com., BOT@company.com, not-an-email, @, @agent.other.org., @${DOMAIN}`,
+    });
+    const st = await apiJson(env, "GET", "/api/status");
+    expect(st.address).toBe(`Claude@${DOMAIN}.`);
+    expect(st.addresses).toEqual([SELF_ADDR, "bot@company.com", "@agent.other.org", `@${DOMAIN}`]);
+
+    const r = await apiJson(env, "POST", "/api/send", { ...base, from: "bad@nope.example" });
+    expect(r.__status).toBe(403);
+    expect(r.error).toBe(`can only send from @${DOMAIN}, bot@company.com, @agent.other.org, not 'bad@nope.example'`);
+
+    // Invalid primary (e.g. starts with @domain or has whitespace) is treated as unconfigured.
+    for (const badPrimary of [`@${DOMAIN}, bot@company.com`, `a b@${DOMAIN}`, `claude@bad domain.com`]) {
+      const { env: badEnv } = makeEnv({ AGENT_EMAIL: badPrimary });
+      const s = await apiJson(badEnv, "POST", "/api/send", base);
+      expect([badPrimary, s.__status, s.code]).toEqual([badPrimary, 500, "NOT_CONFIGURED"]);
+    }
+  });
+
+  it("notifyNewDevice skips extra configured own addresses and sends from primary", async () => {
+    const { env, sent } = makeEnv({
+      AGENT_EMAIL: MULTI,
+      ACCESS_EMAILS: "bot@company.com, owner@example.org",
+    });
+    const r = await apiJson(env, "POST", "/api/devices", { name: "laptop" });
+    expect(r.__status).toBe(201);
+    expect(sent.length).toBe(1);
+    expect(sent[0].from.email).toBe(SELF_ADDR);
+    expect(sent[0].to).toEqual(["owner@example.org"]);
+  });
+
+  it("drafts support extra configured from addresses and restore on SENDER_NOT_ALLOWED", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
+    const okDraft = await apiJson(env, "POST", "/api/drafts", {
+      to: "a@example.net",
+      from: "bot@company.com",
+      subject: "hi",
+      text: "body",
+    });
+    const sentOk = await apiJson(env, "POST", `/api/drafts/${okDraft.id}/send`);
+    expect([sentOk.__status, sentOk.from]).toEqual([200, "bot@company.com"]);
+    expect(sent[0].from.email).toBe("bot@company.com");
+
+    const badDraft = await apiJson(env, "POST", "/api/drafts", {
+      to: "a@example.net",
+      from: "ceo@company.com",
+      subject: "hi",
+      text: "body",
+    });
+    const sentBad = await apiJson(env, "POST", `/api/drafts/${badDraft.id}/send`);
+    expect([sentBad.__status, sentBad.code]).toEqual([403, "SENDER_NOT_ALLOWED"]);
+    // Draft is restored after failed send.
+    const stillThere = await apiJson(env, "GET", `/api/drafts/${badDraft.id}`);
+    expect(stillThere.__status).toBe(200);
+  });
+
+  it("public setup checklist validates primary AGENT_EMAIL even when extra entries are set", async () => {
+    const { env: bad } = makeEnv({ AGENT_EMAIL: `claude@agent.example.com, bot@real.dev` });
+    const htmlBad = await (await import("../src/index")).default.fetch(new Request("https://worker/"), bad);
+    expect(await htmlBad.text()).toContain("Set the <code>AGENT_EMAIL</code> secret");
+
+    const { env: ok } = makeEnv({ AGENT_EMAIL: `claude@agent.real.dev, bot@other.dev` });
+    const htmlOk = await (await import("../src/index")).default.fetch(new Request("https://worker/"), ok);
+    expect(await htmlOk.text()).not.toContain("Set the <code>AGENT_EMAIL</code> secret");
+  });
+});

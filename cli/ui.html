@@ -379,7 +379,8 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
     <div class="modal-body">
       <label class="field" id="toField">To <input name="to" placeholder="person@example.com"></label>
       <label class="field" id="ccField">Cc <input name="cc" placeholder="optional"></label>
-      <label class="field" id="fromField">From (optional alias on your domain) <input name="from" placeholder=""></label>
+      <label class="field" id="fromField">From (optional sender address) <input name="from" list="fromList" placeholder=""></label>
+      <datalist id="fromList"></datalist>
       <label class="field" id="subjectField">Subject <input name="subject" placeholder="Subject"></label>
       <label class="field">Message <textarea name="text" placeholder="Write your message…"></textarea></label>
       <label class="field" id="attachField">Attachments <input type="file" name="files" multiple></label>
@@ -632,6 +633,11 @@ function renderList() {
 async function loadStatus() {
   state.status = await api("GET", "/api/status");
   $("address").textContent = state.status.address || "";
+  const fl = $("fromList");
+  if (fl) {
+    const addrs = (state.status.addresses || []).filter((a) => a && a.includes("@") && !a.startsWith("@"));
+    fl.innerHTML = addrs.map((a) => '<option value="' + esc(a) + '">').join("");
+  }
   const used = state.status.recipients_24h ?? 0;
   const limit = state.status.daily_send_limit;
   if (limit != null) {
@@ -723,7 +729,7 @@ function renderDraft() {
       '<form class="draft-form" id="draftEditForm">' +
         '<label class="field">To <input name="to" value="' + esc((d.to || []).join(", ")) + '" placeholder="person@example.com"></label>' +
         '<label class="field">Cc <input name="cc" value="' + esc((d.cc || []).join(", ")) + '" placeholder="optional"></label>' +
-        '<label class="field">From <input name="from" value="' + esc(d.from || "") + '" placeholder="' + esc(state.status?.address || "") + '"></label>' +
+        '<label class="field">From <input name="from" list="fromList" value="' + esc(d.from || "") + '" placeholder="' + esc(state.status?.address || "") + '"></label>' +
         '<label class="field">Subject <input name="subject" value="' + esc(d.subject || "") + '" placeholder="Subject"></label>' +
         '<label class="field">Message <textarea name="text">' + esc(d.text || "") + "</textarea></label>" +
         '<div class="draft-bar">' +
@@ -902,7 +908,7 @@ function renderThread() {
     '<form class="quick-reply" id="quickReplyForm">' +
       '<textarea id="quickReplyText" placeholder="Reply to ' + esc(m.from_name || m.from_addr || "sender") + '… (⌘↵ to send)"></textarea>' +
       '<div class="quick-reply-foot">' +
-        '<span>From: ' + esc(m.delivered_to || state.status?.address || "") + "</span>" +
+        '<span>From: ' + esc(replyFromAddress(m)) + "</span>" +
         '<div style="display:flex;gap:6px">' +
           '<button type="button" id="quickDraftBtn">Save draft</button>' +
           '<button type="button" id="fullReplyBtn">Full editor</button>' +
@@ -1029,6 +1035,27 @@ async function patchId(id, patch, removeFromList = false) {
   }
 }
 
+function isConfiguredSender(addr) {
+  const a = String(addr || "").trim().toLowerCase();
+  const parts = a.split("@");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  const [local, domain] = parts;
+  const entries = (state.status?.addresses || (state.status?.address ? [state.status.address] : []))
+    .map((e) => String(e).trim().toLowerCase()).filter(Boolean);
+  if (!entries.length) return false;
+  if (domain === entries[0].split("@")[1]) return true;
+  return entries.slice(1).some((e) => {
+    if (e.startsWith("@")) return domain === e.slice(1);
+    const [el, ed] = e.split("@");
+    return domain === ed && (local === el || (!el.includes("+") && local.startsWith(el + "+")));
+  });
+}
+
+function replyFromAddress(m) {
+  const cand = m?.direction === "in" ? m.delivered_to : m?.from_addr;
+  return cand && isConfiguredSender(cand) ? cand : (state.status?.address || "");
+}
+
 function openCompose(cfg) {
   state.composeMode = cfg;
   const f = $("composeForm");
@@ -1044,7 +1071,7 @@ function openCompose(cfg) {
   $("subjectField").style.display = isNew ? "flex" : "none";
   $("attachField").style.display = isFwd ? "none" : "flex";
   $("fwdAttachField").style.display = isFwd && cfg.msg?.attachments?.length ? "flex" : "none";
-  f.from.placeholder = state.status?.address || "";
+  f.from.placeholder = isReply && cfg.msg ? replyFromAddress(cfg.msg) : (state.status?.address || "");
   $("modalBg").classList.add("open");
   (isReply ? f.text : f.to).focus();
 }
