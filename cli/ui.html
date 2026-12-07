@@ -340,6 +340,7 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
   background: var(--bg); border: 1px solid var(--line2); border-radius: 10px;
   padding: 14px; display: flex; flex-direction: column; gap: 10px; text-align: center;
 }
+.auth-step-title { font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .auth-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 24px; font-weight: 700; letter-spacing: 0.12em; color: var(--fg);
@@ -347,11 +348,6 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
 .auth-note { font-size: 12px; color: var(--fg2); line-height: 1.5; margin: 0; }
 .auth-note code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--fg); }
 .auth-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-.auth-actions a.btn-link {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  padding: 6px 12px; border-radius: 7px; font-size: 13px; font-weight: 600; text-decoration: none;
-  background: var(--accent-solid); color: var(--accent-fg);
-}
 .auth-err { font-size: 12px; color: var(--danger); min-height: 16px; }
 .auth-status { font-size: 12px; color: var(--fg3); }
 
@@ -458,14 +454,15 @@ button.primary .kbd { border-color: rgba(128, 128, 128, 0.35); color: var(--acce
       <label class="field">Your email or agent email <input id="pairEmail" type="email" autocomplete="email" required placeholder="you@example.com"></label>
       <button type="submit" class="primary" id="pairStartBtn">Get login code</button>
       <div class="auth-code-box" id="pairBox" hidden>
+        <div class="auth-step-title">Send an email to sign in</div>
         <div class="auth-code" id="pairCode"></div>
-        <p class="auth-note">Email this code as the subject to <code id="pairAddr"></code> from one of your access addresses.</p>
+        <p class="auth-note">Nothing was sent to your inbox. Send a new email from your access address to <code id="pairAddr"></code> with the code above as the <strong>Subject</strong>.</p>
         <div class="auth-actions">
-          <a class="btn-link" id="pairMailto" href="#">Open mail app</a>
-          <button type="button" id="pairCopyBtn">Copy code</button>
+          <button type="button" class="primary" id="pairCopyBtn">Copy code</button>
+          <button type="button" id="pairCopyAddrBtn">Copy address</button>
           <button type="button" id="pairCancelBtn">Cancel</button>
         </div>
-        <div class="auth-status" id="pairStatus">Waiting for approval…</div>
+        <div class="auth-status" id="pairStatus">Waiting for your email…</div>
       </div>
     </form>
     <form class="auth-pane" id="tokenForm" hidden>
@@ -1485,12 +1482,13 @@ $("pairForm").onsubmit = async (e) => {
     if (seq !== state.pairSeq) return;
     $("pairCode").textContent = started.code;
     $("pairAddr").textContent = started.address;
-    const safeAddr = String(started.address || "").replace(/[\s?#&]/g, "");
-    $("pairMailto").href = "mailto:" + safeAddr + "?subject=" + encodeURIComponent(started.code);
     $("pairCopyBtn").onclick = async () => {
       try { await navigator.clipboard.writeText(started.code); toast("Code copied"); } catch { toast("Copy failed"); }
     };
-    $("pairStatus").textContent = "Waiting for approval…";
+    $("pairCopyAddrBtn").onclick = async () => {
+      try { await navigator.clipboard.writeText(started.address); toast("Address copied"); } catch { toast("Copy failed"); }
+    };
+    $("pairStatus").textContent = "Waiting for your email…";
     $("pairStartBtn").hidden = true;
     $("pairBox").hidden = false;
 

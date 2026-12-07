@@ -1699,12 +1699,13 @@ async function login(opts) {
   let held = maxWait > 0;
   const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve clanker-mail login for "${name}".`)}`;
   const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
-  console.log(`To approve this machine ("${name}"), send an email`);
+  console.log(`${bold("Send an email to sign in")} (nothing was sent to your inbox)`);
+  console.log(`Approve this machine ("${name}") by sending a new email:`);
   console.log(`  from:     one of your access emails (ACCESS_EMAILS)`);
   console.log(`  to:       ${bold(address)}`);
   console.log(`  subject:  ${bold(code)}   (just the code, not a reply)`);
   console.log(dim(`  or open:  ${mailto}`));
-  console.log(`The code expires in ${mins} minutes. Waiting for the email… (Ctrl-C to cancel)`);
+  console.log(`The code expires in ${mins} minutes. Waiting for your email… (Ctrl-C to cancel)`);
 
   const deadline = Date.now() + 20 * 60_000; // the Worker expires the code; this only guards a stuck server
   let failures = 0;
