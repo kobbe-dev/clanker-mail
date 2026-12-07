@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// clanker-mail — CLI for Claude's Cloudflare email worker. Zero dependencies (Node 18+).
+// clanker-mail — CLI for an AI agent's Cloudflare email worker. Zero dependencies (Node 18+).
 //
 // Config (first found wins):
 //   env CLANKER_MAIL_URL + CLANKER_MAIL_TOKEN
@@ -20,7 +20,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const HELP = `clanker-mail — Claude's email inbox
+const HELP = `clanker-mail — email inbox for AI agents
 
 Reading
   clanker-mail status                          Address, unread counts, send quota
@@ -251,7 +251,7 @@ let updateChecked = false;
 const noUpdate = () => /^(1|true|yes)$/i.test(process.env.CLANKER_MAIL_NO_UPDATE ?? "");
 
 /**
- * Bring this CLI and the installed skill in step with the copies the Worker serves. Runs at most once
+ * Keep this CLI and the installed skill updated with the copies the Worker serves. Runs at most once
  * per process. Failures only warn, so a command never fails because of an update.
  */
 async function selfUpdate(base, headers) {
@@ -581,6 +581,10 @@ function safeFileName(name, fallback) {
 
 /** name, or name with " (2)", " (3)"… before the extension if a file in dir, or an earlier one in this run, took it. */
 function uniqueName(dir, name, taken) {
+  if (taken._seededDir !== dir) {
+    try { for (const f of fs.readdirSync(dir)) taken.add(f.toLowerCase()); } catch {}
+    taken._seededDir = dir;
+  }
   const ext = path.extname(name);
   const stem = name.slice(0, name.length - ext.length);
   let out = name;
