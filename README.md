@@ -1,63 +1,92 @@
+<div align="center">
+
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg">
-    <img alt="" src="docs/logo-light.svg" width="32" height="32" align="absmiddle">
+    <img alt="" src="docs/logo-light.svg" width="36" height="36" align="absmiddle">
   </picture>
-  clanker-mail
+  &nbsp;clanker-mail
 </h1>
 
-Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from the `clanker-mail` CLI, an agent skill (Claude Code, Codex, etc.), an MCP server (remote HTTP or local stdio), or a local web UI.
+<p>
+  <strong>Give your AI agents their own email address and inbox on Cloudflare.</strong><br>
+  One self-contained Worker (SQLite Durable Object + R2) with a zero-dep CLI, agent skill, MCP server, and web UI.
+</p>
 
-Simple, self-contained 1-click deploy Cloudflare Worker (uses a SQLite Durable Object + R2 for attachments).
+<p>
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
+</p>
 
-![clanker-mail local web UI in dark mode](docs/ui-dark.png)
+<p>
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#cli--agent-skill">CLI &amp; Skill</a> &nbsp;·&nbsp;
+  <a href="#mcp-server">MCP</a> &nbsp;·&nbsp;
+  <a href="#web-ui">Web UI</a> &nbsp;·&nbsp;
+  <a href="#reference">API &amp; Settings</a> &nbsp;·&nbsp;
+  <a href="https://clankermail.com">clankermail.com</a>
+</p>
+
+</div>
+
+<br>
+
+![clanker-mail web UI in dark mode](docs/ui-dark.png)
+
+<br>
+
+## Why clanker-mail
+
+| | |
+|---|---|
+| **`+tag` isolation** | Sign up as `claude+stripe@…` and run `clanker-mail wait --to claude+stripe@…` so parallel agents only catch their own codes. |
+| **Prompt-injection guardrails** | Untrusted mail (outside `ACCESS_EMAILS` or failing DMARC) is flagged as untrusted and wrapped in randomized `<untrusted-email-XXXX>` tags. |
+| **Every interface built in** | Zero-dependency Node CLI, Claude Code / Codex skill, Streamable HTTP &amp; stdio MCP server, and a hosted `/ui` or local web inbox. |
+| **Self-contained &amp; self-updating** | Single Cloudflare Worker with email-approved device logins (`clanker-mail devices`) and a CLI that auto-updates from your Worker. |
 
 ---
 
 ## Quick Start
 
-> **Requires:** a Cloudflare account with a domain on Cloudflare. Sending to arbitrary recipients requires the $5/mo Workers Paid plan (the Free plan can receive mail and send to verified addresses).
+> **Requires:** a Cloudflare account with a domain on Cloudflare. Receiving and sending to verified addresses work on the Free plan; sending to arbitrary recipients requires the $5/mo Workers Paid plan.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail)
-
-**Or paste this into your AI agent to have it set things up with you:**
+**Fastest way — paste this into your AI agent to set it up together:**
 
 ```text
-Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email-address and inbox
+Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox
 ```
 
 ### 1. Deploy the Worker
 
-Click **Deploy to Cloudflare** above, leave the Git repo and build/deploy command defaults as-is, and fill in the two settings:
+Click **Deploy to Cloudflare** above, keep the defaults, and fill in two settings:
 
-| Setting | Example | What it does |
+| Setting | Example | Purpose |
 |---|---|---|
-| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's email address (use a subdomain to keep it separate from your main mail). Optionally add comma-separated extra addresses or `@domain.com`s to send/reply as from other domains. |
-| `ACCESS_EMAILS` | `you@gmail.com` | Your own email(s) or `@yourdomain.com`. Used to approve logins by email and mark your mail as trusted. |
+| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's address (a subdomain keeps it separate from your mail). Optionally comma-separate extra addresses or `@domain.com`s to send/reply as. |
+| `ACCESS_EMAILS` | `you@gmail.com` | Your own email(s) or `@yourdomain.com`. Approves logins by email and marks your mail as trusted. |
 
-When it finishes, open your Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) — it has a live checklist, direct links to the two dashboard steps below, and your exact install command.
+Open your deployed Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) for a live setup checklist and copy-paste install command.
 
-### 2. Enable Sending & Receiving in Cloudflare
+### 2. Enable Sending &amp; Receiving in Cloudflare
 
-Use `AGENT_EMAIL`'s **exact** domain (for `claude@agent.yourdomain.com`, that's `agent.yourdomain.com`):
+Use `AGENT_EMAIL`'s exact domain (e.g. `agent.yourdomain.com`):
 
-1. **Sending:** [Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending) → **Onboard Domain** → enter that domain. *(Sending to arbitrary recipients requires the Workers Paid plan; the Free plan only reaches verified addresses.)*
+1. **Sending:** [Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending) → **Onboard Domain** → enter that domain.
 2. **Receiving:** [Email Routing](https://dash.cloudflare.com/?to=/:account/email-service/routing) → select your domain:
-   - **Apex domain** (`claude@yourdomain.com`): **Routing Rules → Catch-all → Send to a Worker → `clanker-mail`**.
-   - **Subdomain** (`claude@agent.yourdomain.com`): add it under **Settings → Subdomains**, turn on **Subaddressing** (for `+tag`s), then **Routing Rules → Create address** for `AGENT_EMAIL` → **Send to a Worker → `clanker-mail`**.
+   - **Subdomain** (`claude@agent.yourdomain.com`): **Settings → Subdomains** → add it and enable **Subaddressing** (for `+tag`s) → **Routing Rules → Create address** → **Send to a Worker → `clanker-mail`**.
+   - **Apex domain** (`claude@yourdomain.com`): **Routing Rules → Catch-all** → **Send to a Worker → `clanker-mail`**.
 
-### 3. Install the CLI & Skill Locally
+### 3. Install the CLI &amp; Skill
 
-Needs Node 18+. Replace with your Worker's URL:
+Requires Node 18+. Replace with your Worker URL:
 
 ```bash
 curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 ```
 
-This installs `clanker-mail` to `~/.local/bin` and the `clanker-mail` skill to `~/.claude/skills/clanker-mail` and `~/.agents/skills/clanker-mail`, then runs `clanker-mail login` — send the 8-character code it prints from your `ACCESS_EMAILS` address to log the machine in.
+Installs `clanker-mail` to `~/.local/bin` and the skill to `~/.claude/skills/clanker-mail` and `~/.agents/skills/clanker-mail`, then runs `clanker-mail login` (send the 8-character code from your `ACCESS_EMAILS` address to pair).
 
-Finally, verify everything works end-to-end:
+Verify everything end-to-end:
 
 ```bash
 clanker-mail setup-check
@@ -65,9 +94,7 @@ clanker-mail setup-check
 
 ---
 
-## What You Get
-
-### CLI & Agent Skill
+## CLI &amp; Agent Skill
 
 ```bash
 clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
@@ -75,28 +102,30 @@ clanker-mail read <id> [--links] [--screenshot]    # read text, extract links, o
 clanker-mail wait --to claude+github@… --links     # block until a matching email lands
 clanker-mail send --to a@b.com --subject "Hi" --body "Hello"
 clanker-mail reply <id> --body "Sounds good"
-clanker-mail drafts / clanker-mail draft new ...         # shared with the web UI
+clanker-mail drafts / clanker-mail draft new ...   # shared with the web UI
 clanker-mail devices                               # list or revoke logged-in machines
 ```
 
-### MCP Server (Remote HTTP & Local Stdio)
+---
 
-For agents without shell/CLI access (or clients that prefer MCP), the Worker exposes a built-in stateless Streamable HTTP MCP endpoint at **`/mcp`** using the same Bearer token auth (`API_TOKEN` or a device token from `clanker-mail login`):
+## MCP Server
+
+Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` with the same `<untrusted-email-XXXX>` guardrails.
+
+**Remote HTTP (`/mcp`)** — uses the same Bearer token (`API_TOKEN` or a device token):
 
 ```json
 {
   "mcpServers": {
     "clanker-mail": {
       "url": "https://clanker-mail.<subdomain>.workers.dev/mcp",
-      "headers": {
-        "Authorization": "Bearer <your-token>"
-      }
+      "headers": { "Authorization": "Bearer <your-token>" }
     }
   }
 }
 ```
 
-For local stdio MCP clients (reusing your `clanker-mail login` credentials, no token in config):
+**Local stdio** — reuses your `clanker-mail login` credentials with no token in config:
 
 ```json
 {
@@ -109,31 +138,27 @@ For local stdio MCP clients (reusing your `clanker-mail login` credentials, no t
 }
 ```
 
-Tools: `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` — with the same randomized `<untrusted-email-XXXX>` prompt-injection guardrails as the CLI.
+---
 
-### Web UI (Hosted `/ui` or Local `clanker-mail ui`)
+## Web UI
 
-Open `https://<your-worker>/ui` directly in any browser (sign in via email-code pairing, a token, or optional Cloudflare Access SSO with `HttpOnly` session cookies), or run `clanker-mail ui` locally on `http://127.0.0.1:4123` using your existing CLI login:
+Open `https://<your-worker>/ui` in any browser (sign in via email-code pairing, token, or Cloudflare Access SSO), or run `clanker-mail ui` locally on `http://127.0.0.1:4123`:
 
-- Inbox, Sent, Drafts, Archive, Trash, and `⌘K` command palette
-- 1-click **Copy ref** buttons (`clanker-mail read <id>`, `clanker-mail thread <id>`) to hand an email straight to an agent
-- Sandboxed HTML email rendering with remote resources blocked
-- `clanker-mail ui --eject` to export a single-file `index.html` + `API.md` you (or an agent) can customize
-- Optional Cloudflare Zero Trust Access: protect `/ui` (not `/api/*`, so the CLI keeps working), and optionally set `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` for automatic JWT SSO for emails in `ACCESS_EMAILS`
-
-### Why It's Nice for Agents
-
-- **Instant `+tag` isolation:** sign up as `claude+stripe@agent.yourdomain.com`, then `clanker-mail wait --to claude+stripe@…` so parallel agents only see their own verification codes.
-- **Prompt-injection guardrails:** inbound mail from outside `ACCESS_EMAILS` (or failing DMARC) is flagged `[untrusted]` and wrapped in randomized `<untrusted-email-XXXX>` tags so email bodies can't spoof instructions.
-- **Self-updating CLI:** the Worker bundles `clanker-mail` and `SKILL.md`. Update your Worker and every machine's CLI updates itself automatically on its next run.
-- **Email-approved logins:** every machine gets its own revocable device token (`clanker-mail devices revoke <id>`), and new logins send you an email alert.
+- **Full inbox** — Inbox, Sent, Drafts, Archive, Trash, and `⌘K` command palette
+- **1-click Copy ref** — copy `clanker-mail read <id>` or `clanker-mail thread <id>` straight into an agent prompt
+- **Safe HTML rendering** — sandboxed iframes with remote resources blocked
+- **Customizable** — `clanker-mail ui --eject` exports a single-file `index.html` + `API.md`
 
 ---
+
+## Reference
 
 <details>
 <summary><b>Optional Worker settings</b> (none required — sensible defaults built in)</summary>
 
-Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail` → Settings → Variables and Secrets**:
+<br>
+
+Add any of these in **Cloudflare Dashboard → Workers &amp; Pages → `clanker-mail` → Settings → Variables and Secrets**:
 
 | Variable | Default | Description |
 |---|---|---|
@@ -144,7 +169,7 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 | `BLOCKED_ATTACHMENT_EXT` | None | Comma-separated blocked outbound attachment extensions (e.g. `exe,bat,cmd,sh,js`). |
 | `FORWARD_TO` | Off | Forward a copy of every inbound email to a verified Email Routing address. |
 | `WEBHOOK_URL` | Off | Optional HTTPS URL to POST JSON notifications for inbound emails and draft lifecycle events. |
-| `WEBHOOK_SECRET` | Off | Optional signing secret for outbound webhooks. Use `whsec_<base64>` (e.g. `echo "whsec_$(openssl rand -base64 32)"`) for Standard Webhooks (`webhook-signature`), or any string for `X-Clanker-Mail-Signature`. |
+| `WEBHOOK_SECRET` | Off | Optional signing secret for outbound webhooks. Use `whsec_<base64>` for Standard Webhooks (`webhook-signature`), or any string for `X-Clanker-Mail-Signature`. |
 | `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
 | `HOSTED_UI` | Enabled | Set to `false` or `none` to disable the Worker-hosted `/ui` web inbox. |
 | `ACCESS_TEAM_DOMAIN` | Off | Optional Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`) to enable JWT SSO for `ACCESS_EMAILS`. |
@@ -155,26 +180,23 @@ Add any of these in **Cloudflare Dashboard → Workers & Pages → `clanker-mail
 <details>
 <summary><b>Webhooks &amp; service integrations</b></summary>
 
-External services can connect and integrate with `clanker-mail` using email-code pairing (`/pair/start` + `/pair/poll`) and device-owned webhooks (`/api/webhooks`) — no manual `API_TOKEN` or `WEBHOOK_URL` copy-pasting required:
+<br>
 
-- **Scoped pairing (`scope: "read" | "full"`):**
-  - `POST /pair/start` accepts optional `scope` (`"full"` default, or `"read"` for receive-only integrations).
-  - Read-scoped devices can read messages/threads/drafts (`GET /api/*`), manage their own webhooks (`/api/webhooks`), and revoke themselves (`DELETE /api/devices/self`), while sending and mutations return `403 INSUFFICIENT_SCOPE`.
-- **Device-owned webhooks (`/api/webhooks`):**
-  - `POST /api/webhooks` with `{ url, secret, events? }` (`secret` is a Standard Webhooks `whsec_<base64>` secret; `events` defaults to `["email.received", "draft.created", "draft.updated"]`).
-  - `GET /api/webhooks` and `DELETE /api/webhooks/:id` manage the calling device's webhooks (or all webhooks for admin `API_TOKEN`). Revoking a device (`DELETE /api/devices/:id`) automatically deletes its webhooks.
-- **Standard Webhooks delivery:**
-  - Headers: `webhook-id`, `Idempotency-Key`, `webhook-timestamp` (unix seconds), `webhook-signature` (`v1,<base64(HMAC-SHA256(key, "${id}.${ts}.${rawBody}"))>`), `X-Clanker-Mail-Event`.
-  - `email.received`: `{ event, id, thread_id, from, from_name, to, cc, envelope_to, subject, text, snippet, trusted, dmarc, received_at, attachments: [{ index, filename, content_type, size }] }`
-  - `draft.created` / `draft.updated` (plus optional `draft.sent` / `draft.deleted`): `{ event, id, to, cc, subject, text, reply_to_id, forward_id, created_at, updated_at }` (with `message_id` and `thread_id` on `draft.sent`)
-- **Optional env vars:** You can also configure a static `WEBHOOK_URL` (+ `WEBHOOK_SECRET`) in Worker Settings and test it with `POST /api/webhook/test`.
+External services can integrate using email-code pairing (`/pair/start` + `/pair/poll`) and device-owned webhooks (`/api/webhooks`) — no manual `API_TOKEN` or `WEBHOOK_URL` copy-pasting required:
+
+- **Scoped pairing (`scope: "read" | "full"`):** `POST /pair/start` accepts optional `scope` (`"read"` for receive-only integrations that can read mail, manage their own webhooks, and revoke themselves).
+- **Device-owned webhooks (`/api/webhooks`):** `POST /api/webhooks` with `{ url, secret, events? }` (`whsec_<base64>` Standard Webhooks secret; defaults to `["email.received", "draft.created", "draft.updated"]`). Revoking a device deletes its webhooks.
+- **Standard Webhooks delivery:** signed with `webhook-id`, `Idempotency-Key`, `webhook-timestamp`, `webhook-signature`, and `X-Clanker-Mail-Event`.
+- **Static env webhooks:** optionally set `WEBHOOK_URL` + `WEBHOOK_SECRET` in Worker Settings and test via `POST /api/webhook/test`.
 
 See [INTEGRATIONS.md](INTEGRATIONS.md) for the full pairing, scopes, and Standard Webhooks API specification.
 
 </details>
 
 <details>
-<summary><b>Deploy from a clone, update, & local dev</b></summary>
+<summary><b>Deploy from a clone, update, &amp; local dev</b></summary>
+
+<br>
 
 ### Deploy from a clone
 
@@ -189,12 +211,12 @@ npm run deploy
 
 ### Update
 
-`clanker-mail status` checks for new releases daily (cached) and notifies you when a newer Worker is available. Run `clanker-mail update` anytime to check immediately.
+`clanker-mail status` checks for new releases daily (cached); run `clanker-mail update` anytime to check immediately.
 
-- **Deploy button copy (GitHub):** open your repo on GitHub → **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/kobbe-dev/clanker-mail main && git push`). Cloudflare Workers Builds redeploys automatically, and every machine's `clanker-mail` CLI + skill auto-update on next run.
+- **Deploy button copy (GitHub):** **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/kobbe-dev/clanker-mail main && git push`). Cloudflare redeploys automatically and every CLI + skill auto-updates on next run.
 - **Clone:** `git pull && npm run deploy`
 
-### Local dev & tests
+### Local dev &amp; tests
 
 ```bash
 cp .dev.vars.example .dev.vars     # fill in AGENT_EMAIL, ACCESS_EMAILS
@@ -204,16 +226,17 @@ npx wrangler dev --var API_TOKEN:devtoken-devtoken
 curl -X POST 'localhost:8787/cdn-cgi/handler/email?from=you@example.org&to=claude@agent.example.com' --data-binary @test.eml
 CLANKER_MAIL_URL=http://localhost:8787 CLANKER_MAIL_TOKEN=devtoken-devtoken cli/clanker-mail inbox
 
-npm test                           # Worker (Miniflare DO + R2) and CLI tests
-npm run typecheck
+npm run verify                     # typecheck + Worker (Miniflare DO/R2) + CLI tests
 ```
 
 </details>
 
 <details>
-<summary><b>Architecture & REST API</b></summary>
+<summary><b>Architecture &amp; REST API</b></summary>
 
-```
+<br>
+
+```text
 inbound:  sender → AGENT_EMAIL → Email Routing → Worker email() → Durable Object SQLite + R2 (.eml, html, attachments)
 outbound: clanker-mail → Worker /api/send (Bearer token) → env.EMAIL.send() → recipient
 ```
@@ -236,6 +259,6 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 | `POST / GET` | `/api/setup-check[/:id]` | End-to-end send/receive/DMARC verification |
 | `POST` | `/mcp` | Stateless Streamable HTTP MCP server (JSON-RPC 2.0, same Bearer auth) |
 
-Public endpoints: `GET /` (setup checklist), `/health`, `/install`, `/cli`, `/skill`, `POST /pair/start`, `POST /pair/poll`.
+Public endpoints: `GET /` (setup checklist), `/og.png`, `/health`, `/install`, `/cli`, `/skill`, `POST /pair/start`, `POST /pair/poll`.
 
 </details>
