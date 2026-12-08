@@ -19,7 +19,7 @@
         "description": "The agent's email address, e.g. `claude@agent.yourdomain.com`. Its domain must be on Cloudflare; a subdomain keeps it separate from your main mail."
       },
       "ACCESS_EMAILS": {
-        "description": "Your email address(es) or `@yourdomain.com` (comma-separated). Used to approve `clanker-mail login` by email and mark your inbound mail as trusted."
+        "description": "Your email address or `@yourdomain.com`. To give several people access, comma-separate their addresses (e.g. `you@gmail.com, teammate@work.com`). Used to approve `clanker-mail login` by email and mark their inbound mail as trusted."
       }
     }
   },

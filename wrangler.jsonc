@@ -8,7 +8,7 @@
 
   // Required secrets prompted by the Deploy button or `npx wrangler secret put`:
   //   AGENT_EMAIL    the agent's email address, plus optional comma-separated extra addresses or "@domain"s to send as (e.g. claude@agent.yourdomain.com, bot@other.com, @agent.third.com)
-  //   ACCESS_EMAILS  your own email(s) or "@domain.com" to approve logins and mark inbound mail trusted
+  //   ACCESS_EMAILS  your own email or "@domain.com" to approve logins and mark inbound mail trusted; comma-separate several people's addresses to give each access (e.g. you@gmail.com, teammate@work.com)
   //
   // Optional settings (not prompted on deploy; add in Worker Settings > Variables and Secrets if needed):
   //   FROM_NAME               display name for outbound mail (default: capitalized local-part of AGENT_EMAIL)

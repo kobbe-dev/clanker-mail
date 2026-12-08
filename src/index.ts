@@ -2772,7 +2772,7 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
         {
           label: "Access emails (login)",
           ok: pairingAvailable(env) || tokenUsable(env),
-          fix: `<code>clanker-mail login</code> pairs a machine when you email the agent's <code>AGENT_EMAIL</code> a code from one of your <code>ACCESS_EMAILS</code>, so set both (<code>ACCESS_EMAILS</code> to your own address). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>clanker-mail login --token</code>. Secrets: ${secrets}.`,
+          fix: `<code>clanker-mail login</code> pairs a machine when you email the agent's <code>AGENT_EMAIL</code> a code from one of your <code>ACCESS_EMAILS</code>, so set both (<code>ACCESS_EMAILS</code> to your own address, or several people's addresses comma-separated to give each of them access). Or set an <code>API_TOKEN</code> secret (16+ random characters, e.g. <code>openssl rand -hex 32</code>) and use <code>clanker-mail login --token</code>. Secrets: ${secrets}.`,
         },
         {
           label: "Agent email",

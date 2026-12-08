@@ -120,7 +120,7 @@ Click **Deploy to Cloudflare** above, keep the defaults, and fill in two setting
 | Setting | Example | Purpose |
 |---|---|---|
 | `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's address (a subdomain keeps it separate from your mail). Optionally comma-separate extra addresses or `@domain.com`s to send/reply as. |
-| `ACCESS_EMAILS` | `you@gmail.com` | Your own email(s) or `@yourdomain.com`. Approves logins by email and marks your mail as trusted. |
+| `ACCESS_EMAILS` | `you@gmail.com, teammate@work.com` | Your own email, or `@yourdomain.com`. To share the agent with other people, comma-separate each person's address. Approves logins by email and marks their mail as trusted. |
 
 Open your deployed Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) for a live setup checklist and copy-paste install command.
 
