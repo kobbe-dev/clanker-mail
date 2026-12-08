@@ -152,7 +152,7 @@ const TOOLS: ToolDef[] = [
         subject: { type: "string", description: "Subject line. Optional when replying or forwarding." },
         text: { type: "string", description: "Plain-text body (or note above a forwarded message)." },
         html: { type: "string", description: "Optional HTML body." },
-        from: { type: "string", description: "Optional sender address on your allowed domain(s)." },
+        from: { type: "string", description: "Optional sender address: your address, a +tag of it, or another configured address or @domain." },
         reply_to_id: { type: "string", description: "Message id to reply to (sets In-Reply-To/References and thread)." },
         reply_all: { type: "boolean", description: "With reply_to_id, CC other recipients." },
         forward_id: { type: "string", description: "Message id to forward." },

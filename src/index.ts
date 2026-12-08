@@ -405,7 +405,7 @@ interface SendBody {
   html?: string;
   reply_to_id?: string; // our message id to reply to
   reply_all?: boolean;
-  from?: string; // another address on AGENT_EMAIL's domain or configured extra senders, e.g. research@ or bot@other.com
+  from?: string; // an AGENT_EMAIL entry or its +tag, or any address on an @domain entry, e.g. claude+gh@ or bot@other.com
   forward_id?: string; // our message id to forward
   include_attachments?: boolean; // forward only, default true
   attachments?: AttachmentIn[];
@@ -442,15 +442,11 @@ function asList(v: unknown): string[] {
 /** Human-readable summary of allowed sender patterns for SENDER_NOT_ALLOWED errors. */
 function allowedSendersLabel(env: Env): string {
   const entries = agentEntries(env);
-  const primaryDomain = entries[0]?.split("@")[1];
-  const parts: string[] = [];
-  const seen = new Set<string>();
-  const add = (s: string) => {
-    if (!seen.has(s)) (seen.add(s), parts.push(s));
-  };
-  if (primaryDomain) add(`@${primaryDomain}`);
-  for (let i = 1; i < entries.length; i++) add(entries[i]);
-  return parts.length === 1 ? `an address ${parts[0]}` : parts.join(", ");
+  const domains = new Set(entries.filter((e) => e.startsWith("@")));
+  // An address on a domain that is also listed as @domain adds nothing to the list.
+  const parts = entries.filter((e) => e.startsWith("@") || !domains.has(`@${e.split("@")[1]}`));
+  const tags = parts.some((e) => !e.startsWith("@") && !e.split("@")[0].includes("+"));
+  return parts.join(", ") + (tags ? " (or their +tags)" : "");
 }
 
 
@@ -471,7 +467,7 @@ async function listAddresses(env: Env): Promise<Row[]> {
   const primary = primaryEmail(env).toLowerCase();
   const byAddress = new Map<string, Row>();
   for (const r of rows) {
-    // Anyone can mail any +tag on a catch-all, so the address is sender-controlled too: keep only plain
+    // Anyone can mail any +tag (or any address, on a catch-all), so the address is sender-controlled too: keep only plain
     // address characters within RFC lengths, and cap the list so a spam run can't flood an agent's context.
     if (!/^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}$/.test(r.address)) continue;
     let a = byAddress.get(r.address);
@@ -675,7 +671,12 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   if (body.from !== undefined && body.from !== null && body.from !== "") {
     const own = ownAddress(env, body.from);
     if (!own) {
-      throw new HttpError(403, `can only send from ${allowedSendersLabel(env)}, not '${body.from}'`, "SENDER_NOT_ALLOWED");
+      const domain = primaryEmail(env).split("@")[1]?.toLowerCase();
+      const hint =
+        domain && String(body.from).toLowerCase().endsWith(`@${domain}`)
+          ? `; if ${domain}'s Email Routing catch-all goes to this Worker, add @${domain} to AGENT_EMAIL`
+          : "";
+      throw new HttpError(403, `can only send from ${allowedSendersLabel(env)}, not '${body.from}'${hint}`, "SENDER_NOT_ALLOWED");
     }
     self = own;
   }
@@ -714,7 +715,7 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
   if (body.reply_to_id) {
     const orig = await getMessage(env, body.reply_to_id);
     threadId = orig.thread_id;
-    // Answer from the address the conversation used, so research@ and claude+signup@ mail is answered as such.
+    // Answer from the address the conversation used, so claude+signup@ (or, on an @domain, research@) mail is answered as such.
     if (!body.from) self = ownAddress(env, orig.direction === "in" ? orig.envelope_to : orig.from_addr) ?? self;
     if (!to.length) {
       to =

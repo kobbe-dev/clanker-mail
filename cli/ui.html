@@ -1151,9 +1151,8 @@ function isConfiguredSender(addr) {
   const [local, domain] = parts;
   const entries = (state.status?.addresses || (state.status?.address ? [state.status.address] : []))
     .map((e) => String(e).trim().toLowerCase()).filter(Boolean);
-  if (!entries.length) return false;
-  if (domain === entries[0].split("@")[1]) return true;
-  return entries.slice(1).some((e) => {
+  // Mirrors ownAddress() in src/common.ts: each entry is an exact address (and its +tags) or an @domain.
+  return entries.some((e) => {
     if (e.startsWith("@")) return domain === e.slice(1);
     const [el, ed] = e.split("@");
     return domain === ed && (local === el || (!el.includes("+") && local.startsWith(el + "+")));

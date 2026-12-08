@@ -48,17 +48,35 @@ describe("addresses: sending", () => {
   beforeEach(() => clearDb(makeEnv().env));
   const base = { to: "a@example.net", subject: "s", text: "t" };
 
-  it("sends from AGENT_EMAIL by default and from any address on the domain on request", async () => {
+  it("sends from AGENT_EMAIL by default and from its +tags on request", async () => {
     const { env, sent } = makeEnv();
     const a = await apiJson(env, "POST", "/api/send", base);
     expect(a.from).toBe(SELF_ADDR);
-    const b = await apiJson(env, "POST", "/api/send", { ...base, from: `Research+gh@${DOMAIN}` });
-    expect(b.from).toBe(`research+gh@${DOMAIN}`);
+    const b = await apiJson(env, "POST", "/api/send", { ...base, from: `Claude+gh@${DOMAIN}` });
+    expect(b.from).toBe(`claude+gh@${DOMAIN}`);
     expect(sent.map((m) => m.from)).toEqual([
       { email: SELF_ADDR, name: "Claude" },
-      { email: `research+gh@${DOMAIN}`, name: "Claude" },
+      { email: `claude+gh@${DOMAIN}`, name: "Claude" },
     ]);
-    expect((await row(env, b.id)).from_addr).toBe(`research+gh@${DOMAIN}`);
+    expect((await row(env, b.id)).from_addr).toBe(`claude+gh@${DOMAIN}`);
+  });
+
+  it("refuses other addresses on the domain unless AGENT_EMAIL lists the domain (a catch-all)", async () => {
+    const { env, sent } = makeEnv();
+    for (const from of [`research@${DOMAIN}`, `research+gh@${DOMAIN}`, `claudex@${DOMAIN}`]) {
+      const r = await apiJson(env, "POST", "/api/send", { ...base, from });
+      expect([from, r.__status, r.code, r.error]).toEqual([
+        from,
+        403,
+        "SENDER_NOT_ALLOWED",
+        `can only send from ${SELF_ADDR} (or their +tags), not '${from}'; if ${DOMAIN}'s Email Routing catch-all goes to this Worker, add @${DOMAIN} to AGENT_EMAIL`,
+      ]);
+    }
+    expect(sent.length).toBe(0);
+
+    const catchAll = makeEnv({ AGENT_EMAIL: `${SELF_ADDR}, @${DOMAIN}` });
+    const r = await apiJson(catchAll.env, "POST", "/api/send", { ...base, from: `Research@${DOMAIN}` });
+    expect([r.__status, r.from]).toEqual([200, `research@${DOMAIN}`]);
   });
 
   it("refuses a from address outside the domain or malformed", async () => {
@@ -82,20 +100,47 @@ describe("addresses: sending", () => {
 
   it("replies from the exact address the original was delivered to", async () => {
     const { env, sent } = makeEnv();
-    const m = await receive(env, `research+signup@${DOMAIN}`);
+    const m = await receive(env, `claude+signup@${DOMAIN}`);
     const r = await apiJson(env, "POST", "/api/send", { reply_to_id: m.id, text: "thanks" });
-    expect([r.__status, r.from]).toEqual([200, `research+signup@${DOMAIN}`]);
-    expect(sent[0].from.email).toBe(`research+signup@${DOMAIN}`);
+    expect([r.__status, r.from]).toEqual([200, `claude+signup@${DOMAIN}`]);
+    expect(sent[0].from.email).toBe(`claude+signup@${DOMAIN}`);
     // A follow-up to our own reply keeps that address too.
     const r2 = await apiJson(env, "POST", "/api/send", { reply_to_id: r.id, text: "also" });
-    expect(r2.from).toBe(`research+signup@${DOMAIN}`);
+    expect(r2.from).toBe(`claude+signup@${DOMAIN}`);
     // An explicit from wins.
     const r3 = await apiJson(env, "POST", "/api/send", { reply_to_id: m.id, from: SELF_ADDR, text: "x" });
     expect(r3.from).toBe(SELF_ADDR);
   });
 
-  it("reply-all drops every address on our domain but keeps other people", async () => {
+  it("replies to mail for another address on the domain from it only when AGENT_EMAIL lists the domain", async () => {
+    const plain = makeEnv();
+    const m1 = await receive(plain.env, `research@${DOMAIN}`);
+    const r1 = await apiJson(plain.env, "POST", "/api/send", { reply_to_id: m1.id, text: "hi" });
+    expect([r1.__status, r1.from]).toEqual([200, SELF_ADDR]);
+
+    await clearDb(plain.env);
+    const catchAll = makeEnv({ AGENT_EMAIL: `${SELF_ADDR}, @${DOMAIN}` });
+    const m2 = await receive(catchAll.env, `research@${DOMAIN}`);
+    const r2 = await apiJson(catchAll.env, "POST", "/api/send", { reply_to_id: m2.id, text: "hi" });
+    expect([r2.__status, r2.from]).toEqual([200, `research@${DOMAIN}`]);
+  });
+
+  it("reply-all drops our own addresses but keeps other people, even on our domain", async () => {
     const { env, sent } = makeEnv();
+    const raw = eml({ from: "Boss <boss@example.org>" }).replace(
+      `To: ${SELF_ADDR}`,
+      `To: Claude+x@${DOMAIN}, ${SELF_ADDR}, research@${DOMAIN}\r\nCc: sales@${DOMAIN}, pal@example.net, x@sub.${DOMAIN}`,
+    );
+    await deliver(env, raw, { from: "boss@example.org", to: `claude+x@${DOMAIN}` });
+    const m = await latest(env);
+    const r = await apiJson(env, "POST", "/api/send", { reply_to_id: m.id, reply_all: true, text: "ok" });
+    expect(r.from).toBe(`claude+x@${DOMAIN}`);
+    expect(sent[0].to).toEqual(["boss@example.org"]);
+    expect(sent[0].cc).toEqual([`research@${DOMAIN}`, `sales@${DOMAIN}`, "pal@example.net", `x@sub.${DOMAIN}`]);
+  });
+
+  it("reply-all drops every address on a catch-all domain listed in AGENT_EMAIL", async () => {
+    const { env, sent } = makeEnv({ AGENT_EMAIL: `${SELF_ADDR}, @${DOMAIN}` });
     const raw = eml({ from: "Boss <boss@example.org>" }).replace(
       `To: ${SELF_ADDR}`,
       `To: research@${DOMAIN}, Research+x@${DOMAIN}, ${SELF_ADDR}\r\nCc: sales@${DOMAIN}, pal@example.net, x@sub.${DOMAIN}`,
@@ -125,9 +170,9 @@ describe("addresses: multi-domain AGENT_EMAIL", () => {
     const d = await apiJson(env, "POST", "/api/send", base);
     expect([d.__status, d.from]).toEqual([200, SELF_ADDR]);
 
-    // Allowed: primary domain, exact extra address, +tag of exact extra address, any address on @domain, exact tagged entry.
+    // Allowed: +tag of primary, exact extra address, +tag of exact extra address, any address on @domain, exact tagged entry.
     for (const from of [
-      `research@${DOMAIN}`,
+      `claude+x@${DOMAIN}`,
       "bot@company.com",
       "Bot+alerts@company.com",
       "sales+promo@agent.other.org",
@@ -138,8 +183,9 @@ describe("addresses: multi-domain AGENT_EMAIL", () => {
     }
     expect(sent.length).toBe(6);
 
-    // Refused: other local-part on exact-address domain, subdomain of @domain, different tag on tagged entry, unconfigured domain.
+    // Refused: other local-part on an exact-address domain (primary's too), subdomain of @domain, different tag on tagged entry, unconfigured domain.
     for (const from of [
+      `research@${DOMAIN}`,
       "ceo@company.com",
       "bot2@company.com",
       "x@sub.agent.other.org",
@@ -175,7 +221,7 @@ describe("addresses: multi-domain AGENT_EMAIL", () => {
     const { env, sent } = makeEnv({ AGENT_EMAIL: MULTI });
     const raw = eml({ from: "Client <client@example.net>" }).replace(
       `To: ${SELF_ADDR}`,
-      `To: bot@company.com, sales@agent.other.org\r\nCc: bot+x@company.com, research@${DOMAIN}, ceo@company.com, pal@example.org`,
+      `To: bot@company.com, sales@agent.other.org\r\nCc: bot+x@company.com, claude+y@${DOMAIN}, ceo@company.com, pal@example.org`,
     );
     await deliver(env, raw, { from: "client@example.net", to: "bot@company.com" });
     const m = await latest(env);
@@ -258,7 +304,7 @@ describe("addresses: multi-domain AGENT_EMAIL", () => {
 
     const r = await apiJson(env, "POST", "/api/send", { ...base, from: "bad@nope.example" });
     expect(r.__status).toBe(403);
-    expect(r.error).toBe(`can only send from @${DOMAIN}, bot@company.com, @agent.other.org, not 'bad@nope.example'`);
+    expect(r.error).toBe(`can only send from bot@company.com, @agent.other.org, @${DOMAIN} (or their +tags), not 'bad@nope.example'`);
 
     // Invalid primary (e.g. starts with @domain or has whitespace) is treated as unconfigured.
     for (const badPrimary of [`@${DOMAIN}, bot@company.com`, `a b@${DOMAIN}`, `claude@bad domain.com`]) {

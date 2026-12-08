@@ -617,7 +617,8 @@ async function claimPairing(req: Request, env: Env, hash: string, ctx?: Executio
 /**
  * Called for trusted inbound mail. Approves the pending pairing whose code is the subject. Returns
  * true if it did, and the mail is then consumed. Never for replies or list mail, and never for mail from the agent's
- * own domain: the agent can send as any address on it (`--as`), so it must not approve its own login.
+ * own domain: the agent can send as addresses on it (`--as`, or any address with an `@domain` entry), so it must
+ * not approve its own login.
  */
 export async function approvePairing(env: Env, fromAddr: string, parsed: Email): Promise<boolean> {
   const m = (parsed.subject ?? "").match(CODE_SUBJECT);

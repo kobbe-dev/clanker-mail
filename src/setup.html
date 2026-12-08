@@ -219,7 +219,6 @@ p a.go:hover { text-decoration-color: var(--fg); background: none; }
 }
 .tab-panel { display: none; }
 .tab-panel.active { display: block; }
-.route-tabs { margin-top: 10px; }
 .route-panel { margin-top: 10px; font-size: 13.5px; color: var(--fg2); }
 .route-panel b { font-size: 13.5px; font-weight: 500; }
 
@@ -349,18 +348,8 @@ p a.go:hover { text-decoration-color: var(--fg); background: none; }
         <span class="mark">2</span>
         <div class="row-main">
           <div class="row-top"><b>Enable Receiving</b> {{LINK_ROUTING}}</div>
-          <div class="route-tabs">
-            <div class="seg" role="tablist" aria-label="Domain type">
-              <button type="button" role="tab" aria-selected="true" data-group="route" data-tab="subdomain">Subdomain</button>
-              <button type="button" role="tab" aria-selected="false" data-group="route" data-tab="apex">Apex domain</button>
-            </div>
-          </div>
-          <div class="tab-panel route-panel active" data-group="route" data-panel="subdomain">
-            Add your subdomain under <b>Settings → Subdomains</b>, enable <b>Subaddressing</b> (for <code>+tag</code>s), then <b>Routing Rules → Create address</b> → <b>Send to a Worker</b> → {{WORKER}} (catch-all only works on the apex).
-          </div>
-          <div class="tab-panel route-panel" data-group="route" data-panel="apex">
-            Go to <b>Routing Rules → Catch-all</b> → <b>Send to a Worker</b> → {{WORKER}}.
-          </div>
+          <p class="route-panel">For a subdomain, first add it under <b>Settings → Subdomains</b>. Enable <b>Subaddressing</b> (for <code>+tag</code>s), then <b>Routing Rules → Create address</b> for your agent's address → <b>Send to a Worker</b> → {{WORKER}}.</p>
+          <p class="route-panel">Only send the domain's <b>Catch-all</b> here if the domain is just for the agent: it delivers mail for every unclaimed address. Then add <code>@yourdomain</code> to <code>AGENT_EMAIL</code> to reply from any of them.</p>
         </div>
       </li>
     </ul>

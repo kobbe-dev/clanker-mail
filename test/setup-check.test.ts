@@ -44,7 +44,8 @@ describe("setup page deep links", () => {
     expect(html).toContain(`href="${DASH}sending"`);
     expect(html).toContain(`href="${DASH}routing"`);
     expect(html).toContain("<code>clanker-mail</code> (this Worker)");
-    expect(html).toContain("catch-all only works on the apex");
+    expect(html).toContain("<b>Routing Rules → Create address</b>");
+    expect(html).toContain("just for the agent");
     expect(html).toContain("clanker-mail setup-check");
     expect(html).not.toContain("mydomain.dev");
   });

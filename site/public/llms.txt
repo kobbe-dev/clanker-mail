@@ -38,7 +38,7 @@ Have the user click the Deploy to Cloudflare button:
 https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail
 
 Leave the Git repo and build/deploy defaults as-is, and fill in two required secrets:
-1. `AGENT_EMAIL`: The agent's email address (e.g. `claude@agent.yourdomain.com`). Using a subdomain keeps it separate from main mail. Can also include comma-separated extra addresses or `@domain.com`s to send/reply as.
+1. `AGENT_EMAIL`: The agent's email address (e.g. `claude@agent.yourdomain.com`). Using a subdomain keeps it separate from main mail. The agent sends as it and its `+tag`s. Can also include comma-separated extra addresses, or `@domain.com` for a catch-all domain, to send/reply as.
 2. `ACCESS_EMAILS`: The user's own email(s) or `@yourdomain.com`. Used to approve device logins by email and mark inbound mail from those addresses as trusted.
 
 When deployment finishes, open `https://clanker-mail.<subdomain>.workers.dev` â€” it displays a live setup checklist and direct links to the two Cloudflare dashboard steps below.
@@ -47,8 +47,9 @@ When deployment finishes, open `https://clanker-mail.<subdomain>.workers.dev` â€
 Use `AGENT_EMAIL`'s exact domain (e.g. `agent.yourdomain.com`):
 1. Sending: Cloudflare Dashboard -> Email Service -> Email Sending -> Onboard Domain -> enter that domain.
 2. Receiving: Cloudflare Dashboard -> Email Service -> Email Routing -> select the zone:
-   - Apex domain (`claude@yourdomain.com`): Routing Rules -> Catch-all -> Send to a Worker -> `clanker-mail`.
-   - Subdomain (`claude@agent.yourdomain.com`): Settings -> Subdomains -> add subdomain, enable Subaddressing (for `+tag`s), then Routing Rules -> Create address for `AGENT_EMAIL` -> Send to a Worker -> `clanker-mail`.
+   - For a subdomain (`claude@agent.yourdomain.com`), first add it under Settings -> Subdomains.
+   - Enable Subaddressing (for `+tag`s), then Routing Rules -> Create address for `AGENT_EMAIL` -> Send to a Worker -> `clanker-mail`.
+   - Use the Catch-all rule instead only if the domain is just for the agent: it delivers mail for every address with no rule of its own. Then add `@yourdomain.com` to `AGENT_EMAIL` so the agent can reply from any of them.
 
 ### Step 3: Install the CLI & Skill Locally
 Replace `<subdomain>` with the user's Worker URL:

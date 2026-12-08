@@ -144,40 +144,27 @@ export function agentEntries(env: Env): string[] {
 
 /**
  * `addr` lowercased if it is a valid plain address the Worker is allowed to send as, else null.
- * - Any address on the primary AGENT_EMAIL's domain is allowed (an Email Routing catch-all delivers
- *   every address on that domain to this Worker).
- * - Additional comma-separated entries in AGENT_EMAIL allow either:
- *   - `@domain`: any valid address on `domain`
- *   - `user@domain`: `user@domain` itself, or `user+tag@domain` (unless the entry already has a `+tag`).
+ * Each comma-separated AGENT_EMAIL entry (the primary first) allows either:
+ * - `user@domain`: `user@domain` itself, or `user+tag@domain` (unless the entry already has a `+tag`)
+ * - `@domain`: any valid address on `domain`, for a domain whose Email Routing catch-all goes to this Worker
  */
 export function ownAddress(env: Env, addr: unknown): string | null {
   if (typeof addr !== "string") return null;
   const parsed = normPlainAddr(addr);
   if (!parsed) return null;
   const [local, domain] = parsed;
-
-  const entries = agentEntries(env);
-  if (!entries.length) return null;
-
-  if (domain === entries[0].split("@")[1]) return `${local}@${domain}`;
-
-  for (let i = 1; i < entries.length; i++) {
-    const e = entries[i];
-    if (e.startsWith("@")) {
-      if (domain === e.slice(1)) return `${local}@${domain}`;
-    } else {
-      const [el, ed] = e.split("@");
-      if (domain === ed && (local === el || (!el.includes("+") && local.startsWith(`${el}+`)))) {
-        return `${local}@${domain}`;
-      }
-    }
-  }
-  return null;
+  const own = agentEntries(env).some((e) => {
+    if (e.startsWith("@")) return domain === e.slice(1);
+    const [el, ed] = e.split("@");
+    return domain === ed && (local === el || (!el.includes("+") && local.startsWith(`${el}+`)));
+  });
+  return own ? `${local}@${domain}` : null;
 }
 
 /**
  * Denylist check for pairing self-approval and self-mail guards: true for any ownAddress(), plus any
- * address (even with a non-dot-atom/quoted local part) whose domain is an owned domain.
+ * address (even with a non-dot-atom/quoted local part) on the primary address's domain or an `@domain` entry.
+ * Broader than ownAddress() on purpose: mail from the agent's own domain never proves a human.
  */
 export function isOwnAddress(env: Env, addr: unknown): boolean {
   if (typeof addr !== "string") return false;

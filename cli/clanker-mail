@@ -1861,9 +1861,8 @@ function receivingFix(view, address) {
   return [
     `Check your spam folder for the test mail first. If you replied and nothing arrived, fix Email Routing: ${l.routing ?? "Email Service → Email Routing"}`,
     `  - ${bold(address)} must go to ${bold("Send to a Worker")} → this Worker (not another one).`,
-    `  - If ${domain} is your zone's apex domain, the Catch-all rule does that for every address.`,
-    `  - If it's a subdomain, catch-all doesn't apply there: add ${domain} under Settings → Subdomains, then a rule`,
-    `    for ${address} itself.`,
+    `  - Routing Rules → Create address for ${address} does that, with Subaddressing on for +tags.`,
+    `  - If ${domain} is a subdomain, add it under Settings → Subdomains first.`,
   ];
 }
 

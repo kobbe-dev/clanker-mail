@@ -123,7 +123,7 @@ Click **Deploy to Cloudflare** above, keep the defaults, and fill in two setting
 
 | Setting | Example | Purpose |
 |---|---|---|
-| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's address (a subdomain keeps it separate from your mail). Optionally comma-separate extra addresses or `@domain.com`s to send/reply as. |
+| `AGENT_EMAIL` | `claude@agent.yourdomain.com` | The agent's address (a subdomain keeps it separate from your mail). The agent sends as it and its `+tag`s. Optionally comma-separate extra addresses, or `@domain.com` for a catch-all domain, to send/reply as. |
 | `ACCESS_EMAILS` | `you@gmail.com, teammate@work.com` | Your own email, or `@yourdomain.com`. To share the agent with other people, comma-separate each person's address. Approves logins by email and marks their mail as trusted. |
 
 Open your deployed Worker URL (`https://clanker-mail.<subdomain>.workers.dev`) for a live setup checklist and copy-paste install command.
@@ -134,8 +134,9 @@ Use `AGENT_EMAIL`'s exact domain (e.g. `agent.yourdomain.com`):
 
 1. **Sending:** [Email Sending](https://dash.cloudflare.com/?to=/:account/email-service/sending) → **Onboard Domain** → enter that domain.
 2. **Receiving:** [Email Routing](https://dash.cloudflare.com/?to=/:account/email-service/routing) → select your domain:
-   - **Subdomain** (`claude@agent.yourdomain.com`): **Settings → Subdomains** → add it and enable **Subaddressing** (for `+tag`s) → **Routing Rules → Create address** → **Send to a Worker → `clanker-mail`**.
-   - **Apex domain** (`claude@yourdomain.com`): **Routing Rules → Catch-all** → **Send to a Worker → `clanker-mail`**.
+   - For a subdomain (`claude@agent.yourdomain.com`), first add it under **Settings → Subdomains**.
+   - Enable **Subaddressing** (for `+tag`s), then **Routing Rules → Create address** for `AGENT_EMAIL` → **Send to a Worker → `clanker-mail`**.
+   - Use the **Catch-all** rule instead only if the domain is just for the agent: it delivers mail for every address with no rule of its own, such as typos of your own addresses. Then add `@yourdomain.com` to `AGENT_EMAIL` so the agent can reply from any of them.
 
 ### 3. Install the CLI &amp; Skill
 

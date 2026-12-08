@@ -118,7 +118,7 @@ describe("email login (pairing)", () => {
     await approve(env, `please approve ${s.code} thanks`);
     const own = makeEnv({ ACCESS_EMAILS: "boss@example.org,agent.example.com" }).env;
     await approve(own, s.code, "claude@agent.example.com");
-    await approve(own, s.code, "research@agent.example.com"); // reachable with send --as
+    await approve(own, s.code, "research@agent.example.com"); // the agent's domain: never a human
     expect((await post(env, "/pair/poll", { poll_secret: s.poll_secret })).status).toBe("pending");
     // Mail that didn't approve anything is stored like any other.
     const n = await db(env).first<any>("SELECT COUNT(*) AS n FROM messages");

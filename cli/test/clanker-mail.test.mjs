@@ -1459,7 +1459,8 @@ test("setup-check: no reply in time exits 3 and points at the routing rule", asy
   assert.equal(code, 3);
   assert.match(out, /✗ Receiving no reply reached the Worker/);
   assert.ok(out.includes(LINKS.routing));
-  assert.match(out, /If it's a subdomain, catch-all doesn't apply there/);
+  assert.match(out, /Create address for claude@agent\.example\.com/);
+  assert.doesNotMatch(out, /[Cc]atch-all/);
 });
 
 test("setup-check: a reply that failed DMARC is called out, with --json for scripts", async () => {
