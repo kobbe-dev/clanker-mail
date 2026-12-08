@@ -49,6 +49,7 @@ agent › $ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com
 - **Tasks that need an email address** when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).
 - **Testing your own app's email flows**: sign-up, password reset and magic links, end to end.
 - **Public-facing addresses**, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.
+- **Mail you hand off**: forward an email, or send it an idea, and an agent can pick it up later.
 - **Emails to yourself**: a daily summary, a finished report or a link it found, with files attached when you need them.
 
 ## Don't use it for
@@ -79,6 +80,7 @@ Every step in detail is under [Reference](#reference).
 |---|---|---|
 | **CLI + skill** (recommended) | Any agent that can run commands on its own machine | `clanker-mail inbox \| read \| wait \| send \| reply` |
 | **MCP** | Agents without their own machine, or stateless environments | `https://<your-worker>/mcp` |
+| **REST API + webhooks** | Your own apps, scripts and services | `/api/*`, see [INTEGRATIONS.md](INTEGRATIONS.md) |
 | **Web inbox** | You | `/ui` on your Worker, or `clanker-mail ui` |
 
 ![clanker-mail web UI](docs/ui-dark.png)
