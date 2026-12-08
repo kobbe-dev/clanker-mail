@@ -62,6 +62,7 @@ describe("MCP endpoint (/mcp)", () => {
     const names = list.result.tools.map((t: any) => t.name);
     expect(names).toEqual([
       "email_status",
+      "email_addresses",
       "email_list",
       "email_read",
       "email_thread",

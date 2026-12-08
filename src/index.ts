@@ -62,6 +62,7 @@ const FEATURES = [
   "trash",
   "bulk",
   "addresses",
+  "address-list",
   "devices",
   "setup-check",
   "wait",
@@ -674,6 +675,40 @@ function fromName(env: Env): string {
   if (name) return name;
   const local = primaryEmail(env).split("@")[0]?.split("+")[0] ?? "";
   return local ? local[0].toUpperCase() + local.slice(1) : "Agent";
+}
+
+/**
+ * Every address that has received mail, newest first, with how much and from which sender domains (most
+ * recent first). A signup address like claude+finn@ shows which site it was given to, so this doubles as
+ * the agent's list of accounts. Trashed mail counts: the account still exists.
+ */
+const MAX_ADDRESSES = 200;
+
+async function listAddresses(env: Env): Promise<Row[]> {
+  const rows = await db(env).all<{ address: string; domain: string; n: number; first_at: string; last_at: string }>(
+    `SELECT lower(envelope_to) AS address, lower(substr(from_addr, instr(from_addr, '@') + 1)) AS domain,
+            COUNT(*) AS n, MIN(created_at) AS first_at, MAX(created_at) AS last_at
+       FROM messages WHERE direction = 'in' AND envelope_to IS NOT NULL
+      GROUP BY 1, 2 ORDER BY last_at DESC`,
+  );
+  const primary = primaryEmail(env).toLowerCase();
+  const byAddress = new Map<string, Row>();
+  for (const r of rows) {
+    // Anyone can mail any +tag on a catch-all, so the address is sender-controlled too: keep only plain
+    // address characters within RFC lengths, and cap the list so a spam run can't flood an agent's context.
+    if (!/^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,253}$/.test(r.address)) continue;
+    let a = byAddress.get(r.address);
+    if (!a && byAddress.size >= MAX_ADDRESSES) continue;
+    if (!a) {
+      a = { address: r.address, primary: r.address === primary, messages: 0, first_at: r.first_at, last_at: r.last_at, senders: [] };
+      byAddress.set(r.address, a);
+    }
+    a.messages += r.n;
+    if (r.first_at < a.first_at) a.first_at = r.first_at;
+    // Sender-controlled: keep only what looks like a hostname, so the list can't carry text for an agent to obey.
+    if (/^[a-z0-9.-]{1,253}$/.test(r.domain) && !a.senders.includes(r.domain)) a.senders.push(r.domain);
+  }
+  return [...byAddress.values()];
 }
 
 /** Adds `delivered_to` when mail went to an address other than the primary AGENT_EMAIL (lists drop envelope_to). */
@@ -1341,6 +1376,8 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     requireFullScope(who, "modifying messages");
     return handleBulk(env, await req.json());
   }
+
+  if (path === "/api/addresses" && method === "GET") return json({ addresses: await listAddresses(env) });
 
   if (parts[1] === "threads" && parts.length === 3 && method === "GET") {
     const deleted = url.searchParams.get("include_deleted") === "1" ? "" : " AND deleted_at IS NULL";

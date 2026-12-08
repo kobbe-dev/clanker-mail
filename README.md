@@ -176,7 +176,7 @@ clanker-mail devices                               # list or revoke logged-in ma
 
 <br>
 
-Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` with the same `<untrusted-email-XXXX>` guardrails.
+Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_addresses`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` with the same `<untrusted-email-XXXX>` guardrails.
 
 **Remote HTTP (`/mcp`)** — uses the same Bearer token (`API_TOKEN` or a device token):
 
@@ -321,6 +321,7 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 | `GET / PATCH / DELETE` | `/api/messages/:id` | Read (`?peek=1`), update flags, or move to trash (purged after 30d) |
 | `POST` | `/api/messages/bulk` | Bulk update (`is_read`, `archived`, `deleted`) |
 | `GET` | `/api/messages/:id/raw` · `/html` · `/attachments/:n` | Raw `.eml`, HTML body, or attachment bytes |
+| `GET` | `/api/addresses` | Every address that got mail, with counts and sender domains |
 | `GET` | `/api/threads/:thread_id` | Full thread |
 | `POST` | `/api/send` | Send, reply (`reply_to_id`), or forward (`forward_id`), with optional `from` and `attachments` |
 | `GET / POST / PATCH / DELETE` | `/api/drafts[/:id]` | Manage drafts (`POST /api/drafts/:id/send` to send) |

@@ -79,6 +79,13 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
         access_emails: [], allowed_recipients: [], ...(features ? { api_version: 2, features } : {}),
       });
     }
+    if (url.pathname === "/api/addresses") {
+      return send(200, { addresses: [
+        { address: "claude+finn@agent.example.com", primary: false, messages: 1, first_at: ago(1), last_at: ago(1), senders: ["finn.no"] },
+        { address: SELF, primary: true, messages: 6, first_at: ago(9), last_at: ago(2), senders: ["github.com", "shop.example", "corp.example", "\x1b[31mevil.example"] },
+        { address: "claude+quiet@agent.example.com", primary: false, messages: 1, first_at: ago(12), last_at: ago(12), senders: [] },
+      ] });
+    }
     if (url.pathname === "/api/messages" && req.method === "GET") {
       if (failLists > 0) return failLists--, send(502, { error: "bad gateway" });
       const q = url.searchParams;
@@ -1689,6 +1696,25 @@ test("ui: serves an explicit directory with SPA fallback and blocks symlink esca
       await ui.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+test("addresses: one line per address with its sender domains; needs a Worker that has it", async () => {
+  await withWorker({ features: ["address-list"] }, async (w) => {
+    const r = await run(w, ["addresses"]);
+    assert.equal(r.code, 0, r.err);
+    const lines = r.out.trim().split("\n");
+    assert.match(lines[0], /^claude\+finn@agent\.example\.com · finn\.no · 1 msg · last \d\d:\d\d$/);
+    assert.match(lines[1], /^\S+ \(main\) · github\.com, shop\.example, corp\.example \+1 · 6 msgs · last /);
+    assert.match(lines[2], /^claude\+quiet@agent\.example\.com · 1 msg · last /, "no empty sender segment");
+    assert.doesNotMatch(r.out, /\x1b/);
+    const j = await run(w, ["addresses", "--json"]);
+    assert.equal(JSON.parse(j.out)[0].address, "claude+finn@agent.example.com");
+  });
+  await withWorker({ features: ["wait"] }, async (w) => {
+    const old = await run(w, ["addresses"]);
+    assert.notEqual(old.code, 0);
+    assert.match(old.err, /too old for addresses/);
   });
 });
 

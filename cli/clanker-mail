@@ -41,6 +41,8 @@ Reading
   clanker-mail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
   clanker-mail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
                                          (default ~/Downloads). A new folder with a dot needs the /.
+  clanker-mail addresses                       Every address that got mail and who sent to it, e.g. which
+                                         +tag address you gave which site
   clanker-mail wait [--from X] [--to ADDR] [--subject S] [--timeout 300] [--links] [--max-chars N]
                                          Block until matching unread mail arrives (or arrived in the last 2 min)
 
@@ -2105,6 +2107,21 @@ function safeStaticFile(rootReal, reqPathname) {
   }
 }
 
+/** Every address that got mail, with the sites that wrote to it: which address an account is on. */
+async function listAddresses(opts) {
+  await requireFeature("address-list", "addresses");
+  const { addresses } = await api("GET", "/api/addresses");
+  if (opts.json_full) return console.log(JSON.stringify(addresses, null, 2));
+  if (opts.json) return console.log(JSON.stringify(addresses));
+  if (!addresses.length) return console.log("No mail received yet.");
+  for (const a of addresses) {
+    const more = a.senders.length > 3 ? ` +${a.senders.length - 3}` : "";
+    const shown = a.senders.length ? `${a.senders.slice(0, 3).map((d) => clean(d)).join(", ")}${more} · ` : "";
+    const n = `${a.messages} msg${a.messages === 1 ? "" : "s"}`;
+    console.log(`${clean(a.address)}${a.primary ? " (main)" : ""} · ${shown}${n} · last ${when(a.last_at)}`);
+  }
+}
+
 /**
  * Print links that open the message in the Worker's web UI (works from anywhere) and in a local UI on
  * this machine, for a person to click. If one can't be made, print the other and say why.
@@ -2917,6 +2934,9 @@ async function main() {
 
     case "devices":
       return devices(pos, opts);
+
+    case "addresses":
+      return listAddresses(opts);
 
     case "setup-check":
       return setupCheck(opts);

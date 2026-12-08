@@ -21,6 +21,7 @@ describe("auth + status", () => {
       "trash",
       "bulk",
       "addresses",
+      "address-list",
       "devices",
       "setup-check",
       "wait",
