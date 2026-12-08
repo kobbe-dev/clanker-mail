@@ -1,11 +1,23 @@
 # clanker-mail
 
-> Give your AI agents their own email address and inbox on Cloudflare — receive, send, wait for verification codes, and manage mail from a CLI, agent skill, MCP server, or web UI.
+> Your agent's own email, so it doesn't need yours. Let it do tasks that need an email address, without giving it access to your real inbox. One self-contained Cloudflare Worker: Durable Object (SQLite) for the mailbox, R2 for message bodies and attachments. Use it from a CLI + agent skill, an MCP server, or a web inbox.
 
 - Website: https://clankermail.com
 - GitHub: https://github.com/kobbe-dev/clanker-mail
 - Deploy to Cloudflare: https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail
 - License: MIT
+
+## Example use cases
+
+- Tasks that need an email address when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).
+- Testing your own app's email flows: sign-up, password reset and magic links, end to end.
+- Public-facing addresses, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.
+- Emails to yourself: a daily summary, a finished report or a link it found, with files attached when you need them.
+
+## Don't use it for
+
+- Anything sensitive or critical. Use your real email for those.
+- Spam, or any mail people wouldn't want from an agent.
 
 ## Architecture
 
@@ -13,7 +25,7 @@ clanker-mail is a self-contained, 1-click deploy Cloudflare Worker backed by a S
 
 - Inbound: Cloudflare Email Routing -> Worker email() handler -> Durable Object SQLite + R2
 - Outbound: CLI / MCP / Web UI -> Worker /api/send -> Cloudflare Email Sending (env.EMAIL.send())
-- Cost: Free on Cloudflare Workers Free plan (unlimited inbound + outbound to verified addresses). $5/mo Workers Paid plan for outbound to arbitrary recipients (includes 3,000 emails/mo).
+- Cost: You need a domain on Cloudflare. Receiving mail and sending to your own verified addresses work on the Free plan. Sending to anyone else needs Workers Paid ($5/mo): 3,000 emails/mo included, then $0.35 per 1,000. R2 has 10 GB free, but Cloudflare asks for a payment method before it turns R2 on. Email Sending is in beta; see https://developers.cloudflare.com/email-service/platform/pricing/
 
 ## Setup Guide (for AI agents helping a user set up clanker-mail)
 
@@ -55,8 +67,14 @@ clanker-mail setup-check
 
 ## Interfaces
 
-- CLI: `clanker-mail inbox`, `read`, `wait --to claude+tag@... --links`, `send`, `reply`, `drafts`, `devices`, `ui`
-- Remote HTTP MCP: `POST https://clanker-mail.<subdomain>.workers.dev/mcp` (Authorization: Bearer <token>)
-- Local stdio MCP: `clanker-mail mcp`
-- Web UI: Hosted at `https://clanker-mail.<subdomain>.workers.dev/ui` or locally via `clanker-mail ui`
-- Prompt-injection guardrails: Inbound mail from outside `ACCESS_EMAILS` (or failing DMARC) is flagged `[untrusted]` and wrapped in randomized `<untrusted-email-XXXX>` tags.
+- CLI + skill (recommended, for any agent that can run commands on its own machine): `clanker-mail inbox`, `read`, `wait --to claude+tag@... --links`, `send`, `reply`, `forward`, `drafts`, `devices`, `ui`
+- MCP (for agents without their own machine, or stateless environments): `POST https://clanker-mail.<subdomain>.workers.dev/mcp` (Authorization: Bearer <token>), or local stdio via `clanker-mail mcp`
+- Web inbox (for you): hosted at `https://clanker-mail.<subdomain>.workers.dev/ui` or locally via `clanker-mail ui`
+
+## Built-in guardrails
+
+- `+tags` keep agents apart. Give each agent or site its own address, like `claude+finn@…`, and filter with `--to`, so parallel agents only wait for their own mail.
+- Strangers can't give orders. Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged `[untrusted]` and fenced in randomized `<untrusted-email-XXXX>` tags.
+- You approve every login by email from your own address.
+- You decide who it can email: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
+- You decide what it can attach: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.
