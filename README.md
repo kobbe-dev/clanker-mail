@@ -11,7 +11,7 @@
 
 **Your agent's own email, so it doesn't need yours.**<br>
 Let it do tasks that need an email address, without giving it access to your real inbox.<br>
-<sub>One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments</sub>
+<sub>One self-contained Cloudflare Worker · SQLite Durable Object for the mailbox · R2 for raw mail, HTML, and attachments</sub>
 
 <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
 
@@ -92,7 +92,7 @@ You need a domain on Cloudflare. Most people pay nothing:
 | **Receiving mail** (Email Routing, Worker, Durable Object) | ✅ | ✅ |
 | **Sending to your own verified addresses** | ✅ | ✅ |
 | **Sending to anyone else** | — | 3,000 emails/mo included, then $0.35 per 1,000 |
-| **R2 storage** (message bodies, attachments) | 10 GB free | 10 GB free |
+| **R2 storage** (raw mail, HTML, attachments) | 10 GB free | 10 GB free |
 
 Cloudflare asks for a payment method before it turns on R2, even within the free tier. Email Sending is in beta, so check [Cloudflare's pricing](https://developers.cloudflare.com/email-service/platform/pricing/) for changes.
 
