@@ -69,7 +69,9 @@ Web UI & MCP
   clanker-mail mcp                             Run a stdio MCP server bridged to your Worker's /mcp endpoint
 
 Setup
-  clanker-mail login [--url URL] [--name NAME]  Approve this machine by emailing a code from a trusted address
+  clanker-mail login [--url URL] [--name NAME] [--read-only]
+                                         Approve this machine by emailing a code from a trusted address
+                                         --read-only: can read mail and get webhooks, but not send or change mail
   clanker-mail login --token[=T] | --token-stdin   Same, with the Worker's admin token (API_TOKEN)
   clanker-mail logout                          Revoke this machine's token
   clanker-mail devices [revoke <id>...]        List or cut off logged-in machines
@@ -90,7 +92,7 @@ function parseArgs(argv) {
   const short = { n: "limit", o: "out", h: "help", p: "port" };
   const bool = new Set([
     "unread", "all", "peek", "html", "raw", "json", "json_full", "help", "links", "full", "token_stdin",
-    "remote_images", "no_open", "builtin", "force",
+    "remote_images", "no_open", "builtin", "force", "read_only",
   ]);
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
@@ -214,7 +216,8 @@ async function api(method, p, body, { raw = false, soft = false, softNetwork = f
       data = await res.json();
       msg = `${data.error}${data.code ? ` [${data.code}]` : ""} (HTTP ${res.status})`;
     } catch {}
-    if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
+    if (res.status === 401 && data.code === "TOKEN_EXPIRED") msg = `${data.error} (HTTP 401)`;
+    else if (res.status === 401) msg += token.startsWith(DEVICE_PREFIX)
       ? ": this machine's token was revoked or is unknown; run `clanker-mail login` to pair it again (approve by emailing a code from a trusted address; don't use the admin token)"
       : ": run `clanker-mail login` to pair this machine (approve by emailing a code from a trusted address; don't use the admin token)";
     if (soft) throw Object.assign(new Error(msg), { status: res.status, data });
@@ -346,6 +349,15 @@ function when(iso) {
   if (Date.now() - d.getTime() < 86_400_000) return s.slice(11, 16);
   if (s.slice(0, 4) === new Date().toISOString().slice(0, 4)) return s.slice(5, 10);
   return s.slice(0, 10);
+}
+
+/** A future time as "in 3 days" / "in 5 hours" / "within the hour". */
+function until(iso) {
+  const ms = Date.parse(iso) - Date.now();
+  if (ms >= 2 * 86_400_000) return `in ${Math.floor(ms / 86_400_000)} days`;
+  if (ms >= 2 * 3_600_000) return `in ${Math.floor(ms / 3_600_000)} hours`;
+  if (ms >= 3_600_000) return "in 1 hour";
+  return "within the hour";
 }
 
 // Strip control characters (incl. ANSI escapes) from sender-controlled text.
@@ -1639,7 +1651,8 @@ function saveLogin(url, token, extra = {}) {
 async function loggedIn(url, d, how) {
   const old = readConfigFile();
   saveLogin(url, d.token, { device_id: d.device_id, device_name: d.device_name });
-  console.log(`Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${how}.`);
+  const ro = d.scope === "read" ? " with read-only access" : "";
+  console.log(`Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${ro}${how}.`);
   console.log(dim(`Config: ${cfgPath()}. Revoke it any time with: clanker-mail devices revoke ${d.device_id}`));
   // Logging in again replaces this machine's device token: revoke the old one so it doesn't linger.
   if (old.token?.startsWith(DEVICE_PREFIX) && old.token !== d.token && (old.url ?? "").replace(/\/+$/, "") === url) {
@@ -1668,6 +1681,16 @@ async function login(opts) {
   const url = validateWorkerUrl(rawUrl);
   const name = clean(opts.name ?? os.hostname()).trim().slice(0, 64) || "device";
   const sameWorker = saved.url && saved.url.replace(/\/+$/, "") === url;
+  // Ask for read scope only when wanted, so Workers from before scopes still accept the request.
+  const scope = opts.read_only ? { scope: "read" } : {};
+  // A Worker from before scopes ignores the request and hands out full access: revoke that login
+  // rather than save a token that can send when read-only was asked for.
+  const checkScope = async (d) => {
+    if (!opts.read_only || d.scope === "read") return;
+    const revoked = await fetch(`${url}/api/devices/self`, { method: "DELETE", headers: { authorization: `Bearer ${d.token}` } })
+      .then((r) => r.ok, () => false);
+    die(`this Worker doesn't support read-only logins and handed out full access; ${revoked ? "that login was revoked" : `revoke it with: clanker-mail devices revoke ${cleanLine(d.device_id)}`}. Update the Worker, then log in again`);
+  };
 
   // Admin token: given explicitly, or a shared token already in the config (from before device tokens).
   let admin;
@@ -1679,8 +1702,9 @@ async function login(opts) {
   if (explicit && admin === "") die("empty admin token");
 
   if (admin) {
-    const r = await postJson(url, "/api/devices", { name }, admin).catch((e) => die(e.message));
+    const r = await postJson(url, "/api/devices", { name, ...scope }, admin).catch((e) => die(e.message));
     if (r.status === 201) {
+      await checkScope(r.data);
       await loggedIn(url, r.data, explicit ? "" : ", replacing the shared token in the config (the Worker's API_TOKEN still works)");
       return;
     }
@@ -1696,7 +1720,7 @@ async function login(opts) {
     process.stderr.write(`clanker-mail: the token in the config was refused (${errText(r)}); logging in by email instead\n`);
   }
 
-  const start = await postJson(url, "/pair/start", { name }).catch((e) => die(e.message));
+  const start = await postJson(url, "/pair/start", { name, ...scope }).catch((e) => die(e.message));
   if (start.status === 404) die(`${url} doesn't offer email login (an older Worker?); redeploy it, or use clanker-mail login --token`);
   if (start.status !== 200) die(errText(start));
   const { code, poll_secret, address, expires_at } = start.data;
@@ -1708,7 +1732,7 @@ async function login(opts) {
   const mailto = `mailto:${address}?subject=${encodeURIComponent(code)}&body=${encodeURIComponent(`Approve clanker-mail login for "${name}".`)}`;
   const mins = Math.max(1, Math.round((Date.parse(expires_at) - Date.now()) / 60_000)) || 10;
   console.log(`${bold("Send an email to sign in")} (nothing was sent to your inbox)`);
-  console.log(`Approve this machine ("${name}") by sending a new email:`);
+  console.log(`Approve this machine ("${name}")${opts.read_only ? " for read-only access" : ""} by sending a new email:`);
   console.log(`  from:     one of your access emails (ACCESS_EMAILS)`);
   console.log(`  to:       ${bold(address)}`);
   console.log(`  subject:  ${bold(code)}   (just the code, not a reply)`);
@@ -1744,6 +1768,7 @@ async function login(opts) {
     }
     failures = 0;
     if (r.status === 200 && r.data.status === "approved") {
+      await checkScope(r.data);
       return await loggedIn(url, r.data, r.data.approved_by ? `, approved by ${cleanLine(r.data.approved_by)}` : "");
     }
     if (r.status === 410) die("the code expired before the email arrived; run clanker-mail login again (check that the mail came from a trusted address and passed DMARC)", 3);
@@ -1791,15 +1816,17 @@ async function devices(pos, opts) {
     return;
   }
   if (sub) die("usage: clanker-mail devices [revoke <id>...]");
-  const { devices: list } = await api("GET", "/api/devices");
+  const { devices: list, idle_days } = await api("GET", "/api/devices");
   if (opts.json || opts.json_full) return console.log(JSON.stringify(list, null, opts.json_full ? 2 : 0));
   if (!list.length) return console.log("no paired devices (the admin token isn't listed)");
   for (const d of list) {
     const used = d.last_used_at ? `used ${when(d.last_used_at)}` : "never used";
     const by = d.approved_by === "admin-token" ? "via admin token" : `approved by ${cleanLine(d.approved_by)}`;
     const scope = d.scope === "read" ? " [read-only]" : "";
-    console.log(`${d.current ? "*" : " "} ${d.id} ${cleanLine(d.name)}${scope}  ${dim(`added ${when(d.created_at)}, ${by}, ${used}`)}`);
+    const exp = d.expires_at ? (Date.parse(d.expires_at) <= Date.now() ? ", expired" : `, expires ${until(d.expires_at)} if unused`) : "";
+    console.log(`${d.current ? "*" : " "} ${d.id} ${cleanLine(d.name)}${scope}  ${dim(`added ${when(d.created_at)}, ${by}, ${used}${exp}`)}`);
   }
+  if (idle_days) console.log(dim(`Logins unused for ${idle_days} days expire and are revoked (DEVICE_IDLE_DAYS).`));
 }
 
 // ------------------------------------------------------------ setup check
@@ -2624,7 +2651,13 @@ async function runMcp() {
         }
       } catch {}
       let msg = `HTTP ${res.status}`;
-      if (res.status === 401) msg = "unauthorized (HTTP 401): run `clanker-mail login` to pair this machine";
+      if (res.status === 401) {
+        let code;
+        try { code = JSON.parse(text).code; } catch {}
+        msg = code === "TOKEN_EXPIRED"
+          ? "this machine's login expired from going unused (HTTP 401): run `clanker-mail login` to pair it again"
+          : "unauthorized (HTTP 401): run `clanker-mail login` to pair this machine";
+      }
       else if (res.status === 404) msg = "the deployed Worker does not have /mcp yet; redeploy it to enable MCP";
       else if (text) msg = `${text} (HTTP ${res.status})`;
       replyError(-32000, msg);

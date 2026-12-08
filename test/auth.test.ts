@@ -308,6 +308,102 @@ describe("devices", () => {
   });
 });
 
+describe("DEVICE_IDLE_DAYS", () => {
+  const DAY = 86_400_000;
+  const { env: off } = makeEnv();
+  const { env } = makeEnv({ DEVICE_IDLE_DAYS: "30" } as any);
+  beforeEach(() => clear(env));
+
+  const mint = async (scope?: string) => (await apiJson(env, "POST", "/api/devices", { name: "box", ...(scope ? { scope } : {}) })) as any;
+  const lastUsed = (id: string, msAgo: number | null, createdMsAgo = msAgo ?? 0) =>
+    db(env).run(
+      `UPDATE devices SET last_used_at = ?, created_at = ? WHERE id = ?`,
+      msAgo === null ? null : new Date(Date.now() - msAgo).toISOString(),
+      new Date(Date.now() - createdMsAgo).toISOString(),
+      id,
+    );
+
+  it("keeps a device used within the window working, and refuses one unused past it with TOKEN_EXPIRED", async () => {
+    const fresh = await mint();
+    await lastUsed(fresh.device_id, 29 * DAY);
+    expect((await api(env, "GET", "/api/status", undefined, fresh.token)).status).toBe(200);
+
+    const stale = await mint();
+    await lastUsed(stale.device_id, 31 * DAY);
+    const r = await api(env, "GET", "/api/status", undefined, stale.token);
+    expect(r.status).toBe(401);
+    const body: any = await r.json();
+    expect(body.code).toBe("TOKEN_EXPIRED");
+    expect(body.error).toContain("30 days");
+    // A refused request doesn't count as use.
+    const row = await db(env).first<{ last_used_at: string }>(`SELECT last_used_at FROM devices WHERE id = ?`, stale.device_id);
+    expect(Date.parse(row!.last_used_at)).toBeLessThan(Date.now() - 30 * DAY);
+  });
+
+  it("counts from creation for a device that was never used, with an hour of slack", async () => {
+    const d = await mint();
+    await lastUsed(d.device_id, null, 30 * DAY + 30 * 60_000); // past 30 days, within the slack
+    expect((await api(env, "GET", "/api/status", undefined, d.token)).status).toBe(200);
+    const e = await mint();
+    await lastUsed(e.device_id, null, 30 * DAY + 2 * 3_600_000);
+    expect((await api(env, "GET", "/api/status", undefined, e.token)).status).toBe(401);
+  });
+
+  it("is off by default and for values it can't read", async () => {
+    const d = await mint();
+    await lastUsed(d.device_id, 400 * DAY);
+    expect((await api(off, "GET", "/api/status", undefined, d.token)).status).toBe(200);
+    for (const v of ["", "none", "0", "off", "soon"]) {
+      expect((await apiJson(makeEnv({ DEVICE_IDLE_DAYS: v } as any).env, "GET", "/api/status")).device_idle_days).toBeNull();
+    }
+    expect((await apiJson(makeEnv({ DEVICE_IDLE_DAYS: "90d" } as any).env, "GET", "/api/status")).device_idle_days).toBe(90);
+  });
+
+  it("lists when each device expires", async () => {
+    const d = await mint();
+    await lastUsed(d.device_id, 10 * DAY);
+    const r: any = await apiJson(env, "GET", "/api/devices");
+    expect(r.idle_days).toBe(30);
+    const exp = Date.parse(r.devices[0].expires_at);
+    expect(Math.abs(exp - (Date.now() + 20 * DAY + 3_600_000))).toBeLessThan(60_000);
+    expect((await apiJson(off, "GET", "/api/devices")).devices[0].expires_at).toBeNull();
+  });
+
+  it("the cron revokes expired devices and their webhooks, and nothing else", async () => {
+    const stale = await mint();
+    const fresh = await mint();
+    for (const d of [stale, fresh]) {
+      const w = await api(env, "POST", "/api/webhooks", { url: "https://hooks.example.com/x", secret: "whsec_" + btoa("0123456789abcdef0123") }, d.token);
+      expect(w.status).toBe(201);
+    }
+    await lastUsed(stale.device_id, 31 * DAY);
+    await runScheduled(env);
+    const ids = (await db(env).all<{ id: string }>(`SELECT id FROM devices`)).map((r) => r.id);
+    expect(ids).toEqual([fresh.device_id]);
+    const hooks = await db(env).all<{ device_id: string }>(`SELECT device_id FROM webhooks`);
+    expect(hooks.map((h) => h.device_id)).toEqual([fresh.device_id]);
+    // Off: the cron leaves even very old devices alone.
+    await lastUsed(fresh.device_id, 400 * DAY);
+    await runScheduled(off);
+    expect((await db(env).all(`SELECT id FROM devices`)).length).toBe(1);
+  });
+
+  it("refuses an expired token at the hosted UI login too", async () => {
+    const d = await mint();
+    await lastUsed(d.device_id, 31 * DAY);
+    const res = await worker.fetch(
+      new Request("https://worker.example/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://worker.example" },
+        body: JSON.stringify({ token: d.token }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as any).code).toBe("TOKEN_EXPIRED");
+  });
+});
+
 describe("setup page", () => {
   it("is ready with access emails and no admin token", async () => {
     const e = makeEnv({ API_TOKEN: undefined, AGENT_EMAIL: "claude@agent.mydomain.dev" }).env;

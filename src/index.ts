@@ -26,6 +26,7 @@ import {
 import {
   PAIR_POLL_MS,
   accessConfig,
+  deviceIdleDays,
   applyAuthHeaders,
   approvePairing,
   authResults,
@@ -36,6 +37,7 @@ import {
   isTrustedSender,
   pairingAvailable,
   pairingCode,
+  purgeIdleDevices,
   purgePairings,
   requireFullScope,
   showCode,
@@ -1009,6 +1011,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       webhooks: webhookCount,
       recipients_24h: s?.recipients_24h ?? 0,
       daily_send_limit: sendLimit(env),
+      device_idle_days: deviceIdleDays(env),
       access_emails: parseList(env.ACCESS_EMAILS),
       allowed_recipients: allowedRecipients(env) ?? [],
       ...(allowedRecipients(env)?.length === 0 ? { sending_disabled: true } : {}),
@@ -1960,6 +1963,12 @@ export default {
       ),
     );
     ctx.waitUntil(purgePairings(env).catch((e) => console.error("pairing cleanup failed", e)));
+    ctx.waitUntil(
+      purgeIdleDevices(env).then(
+        (n) => n && console.log(`revoked ${n} device(s) unused past DEVICE_IDLE_DAYS`),
+        (e) => console.error("idle device cleanup failed", e),
+      ),
+    );
     ctx.waitUntil(purgeSetupChecks(env).catch((e) => console.error("setup check cleanup failed", e)));
   },
 } satisfies ExportedHandler<Env>;

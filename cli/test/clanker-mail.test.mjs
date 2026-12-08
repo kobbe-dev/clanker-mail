@@ -1269,6 +1269,36 @@ test("login --token-stdin exchanges the admin token for a device token, without 
     assert.equal(readCfg().token, "cm_devtoken");
   }));
 
+test("login --read-only asks for read scope, by email and with the admin token", () =>
+  withAuthWorker({
+    "POST /pair/start": [200, { ...START, scope: "read" }],
+    "POST /pair/poll": [200, { ...APPROVED, scope: "read" }],
+    "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cm_devtoken", scope: "read" }],
+  }, async ({ w, go }) => {
+    let r = await go(["login", "--url", w.url, "--name", "box", "--read-only"]);
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(w.reqs[0].body, { name: "box", scope: "read" });
+    assert.match(r.out, /for read-only access/);
+    assert.match(r.out, /\(dev2345678\) with read-only access/);
+    assert.doesNotMatch(r.err, /warning/);
+    r = await go(["login", "--url", w.url, "--name", "box", "--read-only", "--token-stdin"], { input: "admin-token-0123456789\n" });
+    assert.equal(r.code, 0, r.err);
+    assert.deepEqual(w.reqs.find((x) => x.path === "/api/devices").body, { name: "box", scope: "read" });
+  }));
+
+test("login --read-only revokes and refuses a full-access login from an older Worker", () =>
+  withAuthWorker({
+    "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cm_devtoken" }],
+    "DELETE /api/devices/self": [200, { revoked: "dev2345678", self: true }],
+  }, async ({ w, go, cfg }) => {
+    const { err, code } = await go(["login", "--url", w.url, "--read-only", "--token-stdin"], { input: "admin-token-0123456789\n" });
+    assert.notEqual(code, 0);
+    assert.match(err, /doesn't support read-only logins and handed out full access; that login was revoked/);
+    const del = w.reqs.find((x) => x.method === "DELETE");
+    assert.equal(del?.auth, "Bearer cm_devtoken");
+    assert.ok(!fs.existsSync(cfg) || !fs.readFileSync(cfg, "utf8").includes("cm_devtoken"));
+  }));
+
 test("login replaces a shared token already in the config with a device token", () =>
   withAuthWorker({ "POST /api/devices": [201, { device_id: "dev2345678", device_name: "box", token: "cm_devtoken" }] }, async ({ w, go, readCfg, writeCfg }) => {
     writeCfg({ url: w.url, token: "old-shared-token-0123456789" });
@@ -2041,6 +2071,35 @@ test("devices marks read-scoped devices as [read-only]", async () => {
       assert.match(r.out, /dev_2\s+Reader Service\s+\[read-only\]/);
     },
   );
+});
+
+test("devices shows when logins expire, and an expired login says so", async () => {
+  const soon = new Date(Date.now() + 5 * 86_400_000 + 3_600_000).toISOString();
+  await withAuthWorker(
+    {
+      "GET /api/status": [200, { address: SELF, api_version: 7, features: ["devices", "scopes", "webhooks"] }],
+      "GET /api/devices": [
+        200,
+        {
+          idle_days: 30,
+          devices: [{ id: "dev_1", name: "Laptop", scope: "full", current: true, created_at: "2026-01-01T00:00:00Z", last_used_at: null, expires_at: soon }],
+        },
+      ],
+    },
+    async ({ w, go }) => {
+      const r = await go(["devices"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /dev_1\s+Laptop.*expires in 5 days if unused/);
+      assert.match(r.out, /unused for 30 days expire/);
+    },
+  );
+  const expired = { error: "this machine's login expired after 30 days unused (the Worker's DEVICE_IDLE_DAYS); run clanker-mail login to pair it again", code: "TOKEN_EXPIRED" };
+  await withAuthWorker({ "GET /api/status": [401, expired] }, async ({ w, go }) => {
+    const r = await go(["status"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+    assert.equal(r.code, 1);
+    assert.match(r.err, /login expired after 30 days unused.*run clanker-mail login/);
+    assert.doesNotMatch(r.err, /revoked or is unknown/);
+  });
 });
 
 test("mcp: bridges stdio JSON-RPC to POST /mcp with Bearer auth and handles notifications & errors", async () => {

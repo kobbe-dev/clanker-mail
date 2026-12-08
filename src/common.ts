@@ -21,6 +21,8 @@ export interface Env {
   WEBHOOK_URL?: string;
   /** Optional signing secret for outbound webhooks (use `whsec_<base64>` for Standard Webhooks). */
   WEBHOOK_SECRET?: string;
+  /** Optional: days a device may go unused before its login expires and is revoked (off by default). */
+  DEVICE_IDLE_DAYS?: string;
   /** Optional: set to "false"/"off"/"none" to disable the hosted /ui route (enabled by default). */
   HOSTED_UI?: string;
   /** Optional Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com) for JWT SSO. */

@@ -241,6 +241,7 @@ Add any of these in **Cloudflare Dashboard → Workers &amp; Pages → `clanker-
 | `WEBHOOK_URL` | Off | Optional HTTPS URL to POST JSON notifications for inbound emails and draft lifecycle events. |
 | `WEBHOOK_SECRET` | Off | Optional signing secret for outbound webhooks. Use `whsec_<base64>` for Standard Webhooks (`webhook-signature`), or any string for `X-Clanker-Mail-Signature`. |
 | `API_TOKEN` | Off | Optional admin token (16+ random chars) for headless `clanker-mail login --token` / CI (`CLANKER_MAIL_URL` + `CLANKER_MAIL_TOKEN`). |
+| `DEVICE_IDLE_DAYS` | Never | Logins unused for this many days (e.g. `30`) stop working and are revoked, along with their webhooks. Only API calls count as use. |
 | `HOSTED_UI` | Enabled | Set to `false` or `none` to disable the Worker-hosted `/ui` web inbox. |
 | `ACCESS_TEAM_DOMAIN` | Off | Optional Cloudflare Access team domain (e.g. `myteam.cloudflareaccess.com`) to enable JWT SSO for `ACCESS_EMAILS`. |
 | `ACCESS_AUD` | Off | Optional Cloudflare Access Application Audience (AUD) tag (required with `ACCESS_TEAM_DOMAIN`). |

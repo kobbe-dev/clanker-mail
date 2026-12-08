@@ -16,6 +16,7 @@
 //     and `approvePairing`'s further checks, and the next POST /pair/poll gets the token, once.
 //   - The admin token: POST /api/devices, or POST /auth/login in the hosted UI.
 // Every new device mails the owner a notice (`notifyNewDevice`), and any full-scope caller can revoke it.
+// With DEVICE_IDLE_DAYS set, a device unused that long is refused (TOKEN_EXPIRED) and the cron revokes it.
 //
 // Unauthenticated routes that touch auth are all in `handleAuthRoute()`. The other public routes in
 // `index.ts` (`/`, `/ui`, `/install`, `/cli`, `/skill`, `/health`, `/og.png`, `/auth/info`) serve fixed
@@ -258,16 +259,19 @@ async function verifyAccessJwt(jwt: string, cfg: { teamDomain: string; aud: stri
 
 // ---------------------------------------------------------------- the gate: authenticate() runs before every /api/* and /mcp handler
 
-async function lookupDeviceByToken(env: Env, token: string): Promise<{ id: string; name: string; scope: Scope } | null> {
+/** The device a token belongs to, "expired" if it went unused past DEVICE_IDLE_DAYS, or null. */
+async function lookupDeviceByToken(env: Env, token: string): Promise<{ id: string; name: string; scope: Scope } | "expired" | null> {
   if (!token.startsWith(DEVICE_PREFIX)) return null;
   try {
-    const d = await db(env).first<{ id: string; name: string; scope: string; last_used_at: string | null }>(
-      `SELECT id, name, scope, last_used_at FROM devices WHERE token_hash = ?`,
+    const d = await db(env).first<{ id: string; name: string; scope: string; created_at: string; last_used_at: string | null }>(
+      `SELECT id, name, scope, created_at, last_used_at FROM devices WHERE token_hash = ?`,
       await sha256Hex(token),
     );
     if (!d) return null;
     const now = Date.now();
-    if (!d.last_used_at || Date.parse(d.last_used_at) < now - 3_600_000) {
+    const expires = deviceExpiresAt(env, d);
+    if (expires && Date.parse(expires) <= now) return "expired";
+    if (!d.last_used_at || Date.parse(d.last_used_at) < now - LAST_USED_GRANULARITY_MS) {
       await db(env).run(`UPDATE devices SET last_used_at = ? WHERE id = ?`, new Date(now).toISOString(), d.id);
     }
     return { id: d.id, name: d.name, scope: d.scope === "full" ? "full" : "read" };
@@ -288,6 +292,7 @@ export async function authenticate(req: Request, env: Env): Promise<Caller | Res
       return json({ error: "the Worker's API_TOKEN is shorter than 16 characters or a placeholder; set a new one", code: "NOT_CONFIGURED" }, 503);
     }
     const dev = await lookupDeviceByToken(env, token);
+    if (dev === "expired") return expiredLogin(env);
     if (dev) return { kind: "device", ...dev };
     return json({ error: "unauthorized" }, 401);
   }
@@ -296,7 +301,7 @@ export async function authenticate(req: Request, env: Env): Promise<Caller | Res
     const cookieToken = getCookie(req, sessionCookieName(req));
     if (cookieToken) {
       const dev = await lookupDeviceByToken(env, cookieToken);
-      if (dev) {
+      if (dev && dev !== "expired") {
         if (isMutatingMethod(req.method) && !isSameOrigin(req)) {
           return json({ error: "cross-origin request blocked", code: "CSRF" }, 403);
         }
@@ -323,6 +328,49 @@ export async function authenticate(req: Request, env: Env): Promise<Caller | Res
 }
 
 // ---------------------------------------------------------------- devices
+
+// DEVICE_IDLE_DAYS: a device unused for that many days stops working, and the hourly cron revokes it
+// (with its webhooks). Off when unset. last_used_at is only written once an hour, so expiry allows
+// that much slack and never cuts a device off early.
+const DAY_MS = 86_400_000;
+const LAST_USED_GRANULARITY_MS = 3_600_000;
+
+/** DEVICE_IDLE_DAYS as whole days ("30" or "30d"), or null when unset, "off", "0" or unparseable. */
+export function deviceIdleDays(env: Env): number | null {
+  const m = setting(env.DEVICE_IDLE_DAYS).match(/^(\d+)\s*(?:d|days?)?$/i);
+  const n = m ? Number(m[1]) : 0;
+  return n >= 1 ? n : null;
+}
+
+/** When a device expires for going unused (ISO), or null when DEVICE_IDLE_DAYS is off. */
+export function deviceExpiresAt(env: Env, d: { created_at: string; last_used_at: string | null }): string | null {
+  const days = deviceIdleDays(env);
+  if (!days) return null;
+  return new Date(Date.parse(d.last_used_at ?? d.created_at) + days * DAY_MS + LAST_USED_GRANULARITY_MS).toISOString();
+}
+
+function expiredLogin(env: Env): Response {
+  const days = deviceIdleDays(env);
+  return json(
+    {
+      error: `this machine's login expired after ${days} days unused (the Worker's DEVICE_IDLE_DAYS); run clanker-mail login to pair it again`,
+      code: "TOKEN_EXPIRED",
+    },
+    401,
+  );
+}
+
+/** Cron: revoke devices unused past DEVICE_IDLE_DAYS, and their webhooks. Returns how many. */
+export async function purgeIdleDevices(env: Env, now = Date.now()): Promise<number> {
+  const days = deviceIdleDays(env);
+  if (!days) return 0;
+  const cutoff = new Date(now - days * DAY_MS - LAST_USED_GRANULARITY_MS).toISOString();
+  const [, gone] = await db(env).batch(
+    [`DELETE FROM webhooks WHERE device_id IN (SELECT id FROM devices WHERE COALESCE(last_used_at, created_at) < ?)`, cutoff],
+    [`DELETE FROM devices WHERE COALESCE(last_used_at, created_at) < ? RETURNING id`, cutoff],
+  );
+  return gone.length;
+}
 
 async function createDevice(env: Env, name: string, approvedBy: string, scope: Scope = "full") {
   const id = newId();
@@ -584,7 +632,13 @@ export async function handleDevices(req: Request, env: Env, who: Caller, sub: st
       `SELECT id, name, scope, created_at, last_used_at, approved_by FROM devices ORDER BY created_at ASC, id ASC`,
     );
     return json({
-      devices: rows.map((r) => ({ ...r, scope: r.scope === "full" ? "full" : "read", current: who.kind === "device" && r.id === who.id })),
+      devices: rows.map((r) => ({
+        ...r,
+        scope: r.scope === "full" ? "full" : "read",
+        current: who.kind === "device" && r.id === who.id,
+        expires_at: deviceExpiresAt(env, r as { created_at: string; last_used_at: string | null }),
+      })),
+      idle_days: deviceIdleDays(env),
     });
   }
   if (!sub && method === "POST") {
@@ -653,6 +707,7 @@ async function handleAuthLogin(req: Request, env: Env, ctx?: ExecutionContext): 
   }
 
   const dev = await lookupDeviceByToken(env, token);
+  if (dev === "expired") return applyAuthHeaders(expiredLogin(env));
   if (dev) {
     const res = json({
       ok: true,
