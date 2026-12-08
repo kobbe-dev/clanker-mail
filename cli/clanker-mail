@@ -2590,9 +2590,7 @@ async function main() {
       // Full addresses (not @domain entries, not the agent's own) are the user's: where "email me" goes.
       const self = new Set([s.address, ...(s.addresses ?? [])].filter(Boolean).map((a) => a.toLowerCase()));
       const own = access.filter((a) => a.indexOf("@") > 0 && !self.has(a.toLowerCase()));
-      const domains = access.filter((a) => a.startsWith("@"));
       console.log(`your user: ${own.join(", ") || "(unknown: add their address to ACCESS_EMAILS)"}`);
-      if (domains.length) console.log(dim(`trusted domains: ${domains.join(", ")}`));
       if (!access.length) console.log(dim("trusted senders: (none: ACCESS_EMAILS is not set)"));
       console.log(dim(`allowed recipients: ${s.sending_disabled ? "(nobody: sending is disabled)" : s.allowed_recipients.join(", ") || "(anyone)"}`));
       if (s.auth?.kind === "device") console.log(dim(`this machine: device "${cleanLine(s.auth.device_name)}" (${s.auth.device_id})`));

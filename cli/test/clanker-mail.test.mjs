@@ -1860,7 +1860,7 @@ test("status shows extra configured senders when addresses has multiple entries"
   );
 });
 
-test("status labels full access emails as the user's own and domains separately", async () => {
+test("status labels full access emails as the user's own and leaves out @domains", async () => {
   await withAuthWorker(
     {
       "GET /api/status": [
@@ -1875,7 +1875,7 @@ test("status labels full access emails as the user's own and domains separately"
       const r = await go(["status"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
       assert.equal(r.code, 0, r.err);
       assert.match(r.out, /your user: you@gmail\.example\n/);
-      assert.match(r.out, /trusted domains: @corp\.example/);
+      assert.doesNotMatch(r.out, /corp\.example/);
     },
   );
 });

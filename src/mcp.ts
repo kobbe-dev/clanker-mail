@@ -443,11 +443,9 @@ async function runTool(name: string, args: Record<string, unknown>, api: Interna
       // Full addresses (not @domain entries, not the agent's own) are the user's: where "email me" goes.
       const self = new Set<string>([s.address, ...(s.addresses ?? [])].filter(Boolean).map((a: string) => a.toLowerCase()));
       const own = access.filter((a) => a.indexOf("@") > 0 && !self.has(a.toLowerCase()));
-      const domains = access.filter((a) => a.startsWith("@"));
       lines.push(own.length
         ? `Your user:  ${own.join(", ")} (their own addresses: "email me" goes here)`
         : "Your user:  (unknown: ask the user for their address)");
-      if (domains.length) lines.push(`Trusted:    ${domains.join(", ")} (domains)`);
       if (s.sending_disabled) lines.push("Sending:    disabled (ALLOWED_RECIPIENTS=none)");
       else if (s.allowed_recipients?.length) lines.push(`Allowed to: ${s.allowed_recipients.join(", ")}`);
       return lines.join("\n");
