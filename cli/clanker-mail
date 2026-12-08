@@ -2007,7 +2007,11 @@ async function setupCheck(opts) {
     finish({ status: "send_failed", error: e.data.error, code: e.data.code }, 1);
   }
   line(true, "Sending", `sent "${view.subject}" from ${view.from} to ${bold(view.to)}`);
-  more([`Reply to it from ${view.to} (any text). Waiting up to ${span}… (Ctrl-C to stop)`]);
+  more([
+    `Reply to it (any text) from ${view.to}, or reply to this same mail from another ACCESS_EMAILS address`,
+    `with the subject left as is (not to a forward of it).`,
+    `Waiting up to ${span}… (Ctrl-C to stop)`,
+  ]);
 
   const deadline = Date.now() + timeout * 1000;
   let failures = 0;
@@ -2026,20 +2030,25 @@ async function setupCheck(opts) {
     line(false, "Receiving", view.status === "expired"
       ? "the check expired (30 min) before a reply reached the Worker; run it again"
       : `no reply reached the Worker within ${span}`);
-    more([`The reply must come from ${view.to} itself: a reply from another address is ordinary mail (see clanker-mail inbox).`]);
+    more([
+      `The reply must come from ${view.to}, or answer this same mail from another ACCESS_EMAILS address with the code`,
+      `still in its subject (a reply to a forward doesn't count); any other reply is ordinary mail (see clanker-mail inbox).`,
+    ]);
     more(receivingFix(view, s.address));
     finish(view, 3);
   }
-  line(true, "Receiving", `your reply reached the Worker`);
+  const replier = view.reply.from ?? view.to;
+  line(true, "Receiving", `your reply from ${replier} reached the Worker`);
   if (!view.reply.trusted) {
-    line(false, "Trust", `the reply didn't pass DMARC (dmarc=${view.reply.dmarc}), so mail from ${view.to} is marked untrusted`);
+    line(false, "Trust", `the reply didn't pass DMARC (dmarc=${view.reply.dmarc}), so mail from ${replier} is marked untrusted`);
     more([
       "and can't approve a clanker-mail login. Reply straight from that mailbox (not through a forwarder or alias), and",
       `make sure its domain publishes SPF/DKIM/DMARC; or trust another address you own.`,
     ]);
     finish(view, 1);
   }
-  line(true, "Trust", `DMARC passed: mail from ${view.to} is trusted`);
+  line(true, "Trust", `DMARC passed: mail from ${replier} is trusted`);
+  if (replier !== view.to) more([`${view.to} itself wasn't checked: run setup-check --to ${view.to} and reply from it to check it too.`]);
   if (!json) console.log("All set: sending and receiving both work.");
   finish(view, 0);
 }

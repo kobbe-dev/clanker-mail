@@ -1436,9 +1436,19 @@ test("setup-check: sends, waits for the reply, and ticks off every step", async 
   assert.equal(code, 0, err);
   assert.deepEqual(reqs.find((r) => r.method === "POST").body, { to: "boss@corp.example" });
   assert.match(out, /✓ Sending +sent "clanker-mail setup check K7QF-2M9X" from claude@agent\.example\.com to boss@corp\.example/);
-  assert.match(out, /✓ Receiving your reply reached the Worker/);
+  assert.match(out, /✓ Receiving your reply from boss@corp\.example reached the Worker/);
   assert.match(out, /✓ Trust +DMARC passed/);
+  assert.doesNotMatch(out, /wasn't checked/);
   assert.match(out, /All set/);
+});
+
+test("setup-check: a reply from another trusted address is named in the result", async () => {
+  const replied = { ...CHECK, status: "replied", reply: { from: "me@home.example", dmarc: "pass", trusted: true } };
+  const { out, code } = await setupCheckRun({ "POST /api/setup-check": [201, replied] });
+  assert.equal(code, 0);
+  assert.match(out, /✓ Receiving your reply from me@home\.example reached the Worker/);
+  assert.match(out, /✓ Trust +DMARC passed: mail from me@home\.example is trusted/);
+  assert.match(out, /boss@corp\.example itself wasn't checked: run setup-check --to boss@corp\.example/);
 });
 
 test("<command> --help prints that command's usage and never runs it", async () => {
@@ -1500,12 +1510,12 @@ test("setup-check: busy or a server error isn't blamed on sending", async () => 
   assert.match(busy.err, /try again in 80s \[SETUP_CHECK_BUSY\]/);
 });
 
-test("setup-check: an expired check says so, and that the reply must come from that address", async () => {
+test("setup-check: an expired check says so, and that the reply must come from ACCESS_EMAILS", async () => {
   const { out, code } = await setupCheckRun({ "POST /api/setup-check": [201, { ...CHECK, status: "expired" }] }, ["--timeout", "90"]);
   assert.equal(code, 3);
   assert.match(out, /Waiting up to 90s/);
   assert.match(out, /the check expired \(30 min\)/);
-  assert.match(out, /must come from boss@corp\.example itself/);
+  assert.match(out, /must come from boss@corp\.example, or answer this same mail from another ACCESS_EMAILS address with the code/);
 });
 
 test("setup-check needs a Worker that has it", async () => {

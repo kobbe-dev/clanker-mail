@@ -185,7 +185,7 @@ const MIGRATIONS = [
   `CREATE TABLE setup_checks (
     id              TEXT PRIMARY KEY,
     code            TEXT NOT NULL UNIQUE,        -- 8 chars in the test mail's subject; the reply carries it back
-    to_addr         TEXT NOT NULL,               -- the trusted address the test went to; only a reply from it counts
+    to_addr         TEXT NOT NULL,               -- the trusted address the test went to (any ACCESS_EMAILS reply with the code counts)
     requested_by    TEXT NOT NULL,               -- device id, or 'admin-token'
     created_at      TEXT NOT NULL,
     expires_at      TEXT NOT NULL,
@@ -227,6 +227,9 @@ const MIGRATIONS = [
    );
    CREATE INDEX idx_webhooks_device ON webhooks (device_id);
    CREATE UNIQUE INDEX idx_webhooks_owner_url ON webhooks (COALESCE(device_id, ''), url);`,
+
+  // setup-check: a reply with the code counts from any ACCESS_EMAILS address, so record which one it came from.
+  `ALTER TABLE setup_checks ADD COLUMN reply_from TEXT;`,
 ];
 
 function migrate(storage: DurableObjectStorage): void {

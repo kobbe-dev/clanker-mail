@@ -1309,7 +1309,7 @@ function setupCheckView(env: Env, r: Row): Row {
     expires_at: r.expires_at,
     ...(r.sent_id ? { sent_id: r.sent_id } : {}),
     ...(r.replied_at
-      ? { replied_at: r.replied_at, reply: { dmarc: r.reply_dmarc, trusted: !!r.reply_trusted } }
+      ? { replied_at: r.replied_at, reply: { from: r.reply_from ?? r.to_addr, dmarc: r.reply_dmarc, trusted: !!r.reply_trusted } }
       : {}),
     interval_ms: PAIR_POLL_MS,
     links: DASHBOARD,
@@ -1403,7 +1403,11 @@ async function handleSetupCheck(req: Request, env: Env, who: Caller, id: string 
 
 /**
  * Called for inbound mail from a trusted address (DMARC or not, so a failing DMARC shows up in the check).
- * Records the reply to a pending setup check and returns true: the reply is consumed.
+ * Records the reply to a pending setup check and returns true: the reply is consumed. A reply carrying the
+ * code may come from any ACCESS_EMAILS address, not just the one the test went to: people often answer from
+ * another of their own mailboxes, and only someone who read the test mail knows the code. From another
+ * address it must also answer the test mail itself (In-Reply-To is its Message-ID): a reply to a forward
+ * answers the forward instead, and is another trusted person's real mail, so it isn't swallowed.
  */
 async function answerSetupCheck(env: Env, fromAddr: string, parsed: Email, dmarc: string, trusted: boolean): Promise<boolean> {
   if (!matchesList(fromAddr, parseList(env.ACCESS_EMAILS))) return false;
@@ -1412,12 +1416,16 @@ async function answerSetupCheck(env: Env, fromAddr: string, parsed: Email, dmarc
   const inReplyTo = trusted ? normMsgId(parsed.inReplyTo) : null;
   if (!m && !inReplyTo) return false;
   const nowIso = new Date().toISOString();
+  const code = m ? (m[1] + m[2]).toUpperCase() : null;
+  // From another ACCESS_EMAILS address: the code and a direct reply to the test mail, both.
+  const repliesTo = normMsgId(parsed.inReplyTo);
   try {
     const r = await db(env).all(
-      `UPDATE setup_checks SET replied_at = ?, reply_dmarc = ?, reply_trusted = ?
-       WHERE to_addr = ? AND replied_at IS NULL AND expires_at > ? AND (code = ? OR message_id = ?)
+      `UPDATE setup_checks SET replied_at = ?, reply_dmarc = ?, reply_trusted = ?, reply_from = ?
+       WHERE replied_at IS NULL AND expires_at > ?
+         AND ((to_addr = ? AND (code = ? OR message_id = ?)) OR (code = ? AND message_id = ?))
        RETURNING id`,
-      nowIso, dmarc || "none", trusted ? 1 : 0, fromAddr, nowIso, m ? (m[1] + m[2]).toUpperCase() : null, inReplyTo,
+      nowIso, dmarc || "none", trusted ? 1 : 0, fromAddr, nowIso, fromAddr, code, inReplyTo, code, repliesTo,
     );
     return r.length > 0;
   } catch (e) {

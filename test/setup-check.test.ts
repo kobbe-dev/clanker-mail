@@ -93,7 +93,7 @@ describe("setup check", () => {
     await reply(env, "boss@example.org", `Re: clanker-mail setup check ${code}`);
     expect(await latest(env)).toBeNull(); // consumed
     const v = await apiJson(env, "GET", `/api/setup-check/${c.id}`);
-    expect(v).toMatchObject({ status: "replied", reply: { dmarc: "pass", trusted: true } });
+    expect(v).toMatchObject({ status: "replied", reply: { from: "boss@example.org", dmarc: "pass", trusted: true } });
   });
 
   it("matches a reply by In-Reply-To when the subject lost the code", async () => {
@@ -121,11 +121,48 @@ describe("setup check", () => {
     });
   });
 
-  it("ignores the code from another address: that mail is stored as usual", async () => {
+  it("counts a direct reply with the code from another ACCESS_EMAILS address, and says who replied", async () => {
+    const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
+    expect(c.to).toBe("boss@example.org");
+    const code = c.subject.match(/setup check (\S+)$/)[1];
+    const row = await db(env).first<any>("SELECT message_id FROM setup_checks WHERE id = ?", c.id);
+    await reply(env, "someone@trusted.example", `VS: clanker-mail setup check ${code}`, { inReplyTo: row.message_id });
+    expect(await latest(env)).toBeNull(); // consumed
+    expect(await apiJson(env, "GET", `/api/setup-check/${c.id}`)).toMatchObject({
+      status: "replied",
+      reply: { from: "someone@trusted.example", dmarc: "pass", trusted: true },
+    });
+  });
+
+  it("In-Reply-To alone counts only from the address the test went to", async () => {
+    const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
+    const row = await db(env).first<any>("SELECT message_id FROM setup_checks WHERE id = ?", c.id);
+    await reply(env, "someone@trusted.example", "Re: a real question", { inReplyTo: row.message_id });
+    expect((await latest(env)).subject).toBe("Re: a real question"); // stored, not swallowed
+    expect((await apiJson(env, "GET", `/api/setup-check/${c.id}`)).status).toBe("waiting");
+  });
+
+  it("a reply to a forwarded test mail from another trusted address is real mail, not the check", async () => {
     const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
     const code = c.subject.match(/setup check (\S+)$/)[1];
-    await reply(env, "someone@trusted.example", `Re: clanker-mail setup check ${code}`);
+    // Answers the forward (whatever its subject prefix, or none), not the test mail.
+    for (const subject of [`Re: Fwd: clanker-mail setup check ${code}`, `Re: clanker-mail setup check ${code}`]) {
+      await reply(env, "someone@trusted.example", subject, { inReplyTo: "<the-forward@trusted.example>" });
+      expect((await latest(env)).subject).toBe(subject);
+    }
+    await reply(env, "someone@trusted.example", `Re: clanker-mail setup check ${code}`); // no In-Reply-To at all
     expect((await latest(env)).from_addr).toBe("someone@trusted.example");
+    expect((await apiJson(env, "GET", `/api/setup-check/${c.id}`)).status).toBe("waiting");
+    // The address the test went to still counts with just the code.
+    await reply(env, "boss@example.org", `Re: Fwd: clanker-mail setup check ${code}`);
+    expect((await apiJson(env, "GET", `/api/setup-check/${c.id}`)).status).toBe("replied");
+  });
+
+  it("ignores the code from an address outside ACCESS_EMAILS: that mail is stored as usual", async () => {
+    const c: any = await (await api(env, "POST", "/api/setup-check", {})).json();
+    const code = c.subject.match(/setup check (\S+)$/)[1];
+    await reply(env, "stranger@else.example", `Re: clanker-mail setup check ${code}`);
+    expect((await latest(env)).from_addr).toBe("stranger@else.example");
     expect((await apiJson(env, "GET", `/api/setup-check/${c.id}`)).status).toBe("waiting");
   });
 
