@@ -30,3 +30,12 @@ Targeted runs:
 - **Zero CLI deps:** `cli/clanker-mail` is served standalone from `GET /cli`; Node 18+ built-ins only.
 - **Bundled assets:** `src/dist.ts` replaces `"__CLANKER_MAIL_UI_HTML__"` in `cli/clanker-mail` with `cli/ui.html`. Keep `test/dist.test.ts` green.
 - **Synthetic fixtures only:** Never commit real emails or credentials in tests.
+
+## Releasing
+
+Self-hosted Workers update to the latest GitHub release, not `main` (`.github/workflows/update.yml`), and the CLI compares the Worker's `package.json` version against it. To release:
+
+1. Bump `version` in `package.json` and `package-lock.json` (`npm version X.Y.Z --no-git-tag-version`) and land it on `main`.
+2. `git tag vX.Y.Z && git push origin vX.Y.Z` — `.github/workflows/release.yml` checks the tag matches `package.json`, runs `npm run verify`, and publishes the release with generated notes.
+
+Call out schema migrations and API/MCP changes in the release notes: migrations only run forward.

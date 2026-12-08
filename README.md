@@ -277,8 +277,10 @@ npm run deploy
 
 `clanker-mail status` checks for new releases daily (cached); run `clanker-mail update` anytime to check immediately.
 
-- **Deploy button copy (GitHub):** **Actions → Update from upstream → Run workflow** (or `git pull https://github.com/kobbe-dev/clanker-mail main && git push`). Cloudflare redeploys automatically and every CLI + skill auto-updates on next run.
-- **Clone:** `git pull && npm run deploy`
+Updates follow [releases](https://github.com/kobbe-dev/clanker-mail/releases), not `main`. Read the release notes before updating: the mailbox schema only migrates forward.
+
+- **Deploy button copy (GitHub):** **Actions → Update from upstream → Run workflow** merges the latest release (or `git pull https://github.com/kobbe-dev/clanker-mail vX.Y.Z && git push`). Cloudflare redeploys automatically and every CLI + skill auto-updates on next run.
+- **Clone:** `git pull https://github.com/kobbe-dev/clanker-mail vX.Y.Z && npm run deploy`
 
 ### Local dev &amp; tests
 

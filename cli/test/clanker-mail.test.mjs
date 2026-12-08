@@ -1789,6 +1789,7 @@ test("update: detects newer upstream release and prints update instructions", as
       assert.equal(upd.code, 0, upd.err);
       assert.match(upd.out, /Update available: v1\.2\.0 \(your Worker is v1\.0\.0\)/);
       assert.match(upd.out, /Update from upstream/);
+      assert.match(upd.out, /git pull https:\/\/github\.com\/kobbe-dev\/clanker-mail v1\.2\.0 && git push/);
 
       const updJson = await run(w, ["update", "--json"], { env });
       assert.equal(updJson.code, 0, updJson.err);

@@ -1919,8 +1919,12 @@ async function cmdUpdate(opts) {
   const instructions = () => {
     console.log("\nHow to update your Worker (CLI & skill on every machine auto-update on next run):");
     console.log("  • Deploy-button copy (GitHub): Actions → \"Update from upstream\" → Run workflow");
-    console.log(`    (or: git pull https://github.com/${UPSTREAM_REPO} main && git push)`);
-    console.log("  • Local clone: git pull && npm run deploy");
+    if (!rel) {
+      console.log(`  • Local clone: pull the latest release from https://github.com/${UPSTREAM_REPO}/releases, then npm run deploy`);
+      return;
+    }
+    console.log(`    (or: git pull https://github.com/${UPSTREAM_REPO} v${rel.latest} && git push)`);
+    console.log(`  • Local clone: git pull https://github.com/${UPSTREAM_REPO} v${rel.latest} && npm run deploy`);
   };
   if (!current) {
     console.log("Your Worker predates version reporting" + (rel ? ` (latest release is v${rel.latest}).` : "."));
