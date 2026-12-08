@@ -41,6 +41,7 @@ import {
   purgePairings,
   requireFullScope,
   showCode,
+  touchDevices,
   tokenUsable,
   type Caller,
 } from "./auth";
@@ -1473,12 +1474,14 @@ async function dispatchWebhook(
   payload: Record<string, unknown>,
 ): Promise<void> {
   const targets: WebhookTarget[] = [];
+  // The device that registered each target (null for WEBHOOK_URL and admin webhooks), in step with targets.
+  const owners: (string | null)[] = [];
   const envUrl = webhookUrl(env);
-  if (envUrl) targets.push({ url: envUrl, secret: webhookSecret(env) });
+  if (envUrl) (targets.push({ url: envUrl, secret: webhookSecret(env) }), owners.push(null));
 
   try {
-    const rows = await db(env).all<{ url: string; secret: string; events: string }>(
-      `SELECT url, secret, events FROM webhooks`,
+    const rows = await db(env).all<{ url: string; secret: string; events: string; device_id: string | null }>(
+      `SELECT url, secret, events, device_id FROM webhooks`,
     );
     for (const r of rows) {
       let evs: unknown;
@@ -1487,14 +1490,22 @@ async function dispatchWebhook(
       } catch {
         continue;
       }
-      if (Array.isArray(evs) && evs.includes(event)) targets.push({ url: r.url, secret: r.secret });
+      if (Array.isArray(evs) && evs.includes(event)) (targets.push({ url: r.url, secret: r.secret }), owners.push(r.device_id));
     }
   } catch (e) {
     console.error("webhook lookup failed", e);
   }
 
   if (!targets.length) return;
-  await afterResponse(ctx, deliverToTargets(targets, event, eventId, payload));
+  await afterResponse(
+    ctx,
+    deliverToTargets(targets, event, eventId, payload).then((results) =>
+      // A delivered webhook keeps its device's login alive, so a working integration never expires (DEVICE_IDLE_DAYS).
+      touchDevices(env, results.flatMap((r, i) => (r.ok && owners[i] ? [owners[i]] : []))).catch((e) =>
+        console.error("marking webhook devices used failed", e),
+      ),
+    ),
+  );
 }
 
 /** /api/webhooks: device-owned webhook subscriptions (read-scoped devices can manage their own). */

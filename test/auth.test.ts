@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { api, apiJson, db, deliver, eml, latest, makeEnv, runScheduled, TOKEN } from "./helpers";
 import type { Env } from "../src/index";
@@ -310,7 +310,7 @@ describe("devices", () => {
 
 describe("DEVICE_IDLE_DAYS", () => {
   const DAY = 86_400_000;
-  const { env: off } = makeEnv();
+  const { env: off } = makeEnv({ DEVICE_IDLE_DAYS: "off" } as any);
   const { env } = makeEnv({ DEVICE_IDLE_DAYS: "30" } as any);
   beforeEach(() => clear(env));
 
@@ -349,14 +349,25 @@ describe("DEVICE_IDLE_DAYS", () => {
     expect((await api(env, "GET", "/api/status", undefined, e.token)).status).toBe(401);
   });
 
-  it("is off by default and for values it can't read", async () => {
+  it("defaults to 90 days, also for values it can't read, and can be turned off", async () => {
+    const days = async (v: string | undefined) =>
+      (await apiJson(makeEnv({ DEVICE_IDLE_DAYS: v } as any).env, "GET", "/api/status")).device_idle_days;
+    for (const v of [undefined, "", "soon", "-5"]) expect(await days(v)).toBe(90);
+    for (const v of ["off", "OFF", "never", "none", "false", "0", "0d", "000", "0 days"]) expect(await days(v)).toBeNull();
+    expect(await days("7d")).toBe(7);
+    // Huge values are capped rather than overflowing the expiry date and locking every device out.
+    expect(await days("99999999")).toBe(36_500);
+    const huge = makeEnv({ DEVICE_IDLE_DAYS: "99999999" } as any).env;
+    const h = await mint();
+    expect((await api(huge, "GET", "/api/status", undefined, h.token)).status).toBe(200);
+    expect((await api(huge, "GET", "/api/devices", undefined, h.token)).status).toBe(200);
+
     const d = await mint();
-    await lastUsed(d.device_id, 400 * DAY);
+    await lastUsed(d.device_id, 89 * DAY);
+    expect((await api(makeEnv().env, "GET", "/api/status", undefined, d.token)).status).toBe(200);
+    await lastUsed(d.device_id, 91 * DAY);
+    expect((await api(makeEnv().env, "GET", "/api/status", undefined, d.token)).status).toBe(401);
     expect((await api(off, "GET", "/api/status", undefined, d.token)).status).toBe(200);
-    for (const v of ["", "none", "0", "off", "soon"]) {
-      expect((await apiJson(makeEnv({ DEVICE_IDLE_DAYS: v } as any).env, "GET", "/api/status")).device_idle_days).toBeNull();
-    }
-    expect((await apiJson(makeEnv({ DEVICE_IDLE_DAYS: "90d" } as any).env, "GET", "/api/status")).device_idle_days).toBe(90);
   });
 
   it("lists when each device expires", async () => {
@@ -386,6 +397,36 @@ describe("DEVICE_IDLE_DAYS", () => {
     await lastUsed(fresh.device_id, 400 * DAY);
     await runScheduled(off);
     expect((await db(env).all(`SELECT id FROM devices`)).length).toBe(1);
+  });
+
+  it("a delivered webhook keeps its device alive; a failing one doesn't", async () => {
+    const hook = async (d: any, url: string) =>
+      expect((await api(env, "POST", "/api/webhooks", { url, secret: "whsec_" + btoa("0123456789abcdef0123") }, d.token)).status).toBe(201);
+    const working = await mint("read");
+    const broken = await mint("read");
+    const expired = await mint("read");
+    await hook(working, "https://hooks.example.com/ok");
+    await hook(broken, "https://hooks.example.com/down");
+    await hook(expired, "https://hooks.example.com/ok");
+    // DEVICE_IDLE_DAYS is 30, so 20 days unused is still live; 31 days is expired but not yet purged.
+    await lastUsed(working.device_id, 20 * DAY);
+    await lastUsed(broken.device_id, 20 * DAY);
+    await lastUsed(expired.device_id, 31 * DAY);
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input) => new Response(null, { status: String(input).endsWith("/ok") ? 204 : 500 }));
+    try {
+      await deliver(env, eml({ from: "alice@example.net", subject: "Hi", text: "Hello" }));
+    } finally {
+      spy.mockRestore();
+    }
+    const used = async (id: string) =>
+      Date.parse((await db(env).first<{ last_used_at: string }>(`SELECT last_used_at FROM devices WHERE id = ?`, id))!.last_used_at);
+    expect(await used(working.device_id)).toBeGreaterThan(Date.now() - 60_000);
+    expect(await used(broken.device_id)).toBeLessThan(Date.now() - 19 * DAY);
+    // A delivery doesn't bring back a login that has already expired.
+    expect(await used(expired.device_id)).toBeLessThan(Date.now() - 30 * DAY);
+    expect((await api(env, "GET", "/api/status", undefined, expired.token)).status).toBe(401);
   });
 
   it("refuses an expired token at the hosted UI login too", async () => {

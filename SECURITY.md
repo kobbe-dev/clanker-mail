@@ -18,11 +18,11 @@ All access control is in [`src/auth.ts`](src/auth.ts). Its header summarizes the
 4. Limit who the agent can email and how often: set `ALLOWED_RECIPIENTS` to the people it should write to (`none` makes it receive-only), and set a `DAILY_SEND_LIMIT`.
 5. Limit what it can attach to outgoing mail: list the file types it needs in `ALLOWED_ATTACHMENT_EXT` (e.g. `pdf,png,csv`), or set it to `none` to block attachments. Alternatively, block risky types with `BLOCKED_ATTACHMENT_EXT` (e.g. `exe,bat,cmd,sh,js`).
 6. Give agents that only read mail a read-only login: `clanker-mail login --read-only`.
-7. Set `DEVICE_IDLE_DAYS` (e.g. `30`) so forgotten logins expire and are revoked. Pick a period longer than your least frequent agent runs, because an expired machine needs you to email a new login code. Only API calls count as use: a device that just receives webhooks will expire.
+7. Logins unused for 90 days expire and are revoked. Shorten that with `DEVICE_IDLE_DAYS` (e.g. `30`), but keep it longer than your least frequent agent runs, because an expired machine needs you to email a new login code. API calls and successful deliveries to a device's webhooks count as use, so working integrations don't expire.
 8. Review `clanker-mail devices` now and then, and revoke what you don't recognize.
 9. Optional SSO for the web UI: put **only the `/ui` path** behind Cloudflare Access, then set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`. Don't protect the whole hostname: agents use bearer tokens on `/api`, `/mcp` and `/pair`, and Access would block them.
 
 ## Known limits
 
-- Device tokens last until you revoke them, unless `DEVICE_IDLE_DAYS` is set.
+- A device token works for as long as it keeps being used, and successful deliveries to its webhooks count as use. Expiry only catches logins that go unused.
 - A `full` token can send mail within your limits. Treat `~/.config/clanker-mail/config.json` (mode `0600`) like a password.

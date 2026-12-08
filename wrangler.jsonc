@@ -19,7 +19,7 @@
   //   FORWARD_TO              forward a copy of every inbound mail to a verified Email Routing address
   //   WEBHOOK_URL             optional HTTPS URL for JSON event webhooks
   //   WEBHOOK_SECRET          optional signing secret for webhooks (use `whsec_<base64>` for Standard Webhooks)
-  //   DEVICE_IDLE_DAYS        revoke logins unused for this many days, e.g. "30" (default: never)
+  //   DEVICE_IDLE_DAYS        revoke logins unused for this many days, or "off" (default: 90)
   //   API_TOKEN               admin token (16+ chars) for headless `clanker-mail login --token`
   //   HOSTED_UI               set to "false" or "none" to disable the Worker-hosted /ui web inbox (default: enabled)
   //   ACCESS_TEAM_DOMAIN      optional Cloudflare Access team domain (e.g. myteam.cloudflareaccess.com) for JWT SSO

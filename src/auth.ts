@@ -16,7 +16,8 @@
 //     and `approvePairing`'s further checks, and the next POST /pair/poll gets the token, once.
 //   - The admin token: POST /api/devices, or POST /auth/login in the hosted UI.
 // Every new device mails the owner a notice (`notifyNewDevice`), and any full-scope caller can revoke it.
-// With DEVICE_IDLE_DAYS set, a device unused that long is refused (TOKEN_EXPIRED) and the cron revokes it.
+// A device unused for DEVICE_IDLE_DAYS (default 90) is refused (TOKEN_EXPIRED), and the cron revokes it.
+// API calls and successful deliveries to webhooks it registered both count as use.
 //
 // Unauthenticated routes that touch auth are all in `handleAuthRoute()`. The other public routes in
 // `index.ts` (`/`, `/ui`, `/install`, `/cli`, `/skill`, `/health`, `/og.png`, `/auth/info`) serve fixed
@@ -329,17 +330,33 @@ export async function authenticate(req: Request, env: Env): Promise<Caller | Res
 
 // ---------------------------------------------------------------- devices
 
-// DEVICE_IDLE_DAYS: a device unused for that many days stops working, and the hourly cron revokes it
-// (with its webhooks). Off when unset. last_used_at is only written once an hour, so expiry allows
+// DEVICE_IDLE_DAYS (default 90): a device unused for that many days stops working, and the hourly cron
+// revokes it (with its webhooks). "off" turns this off. last_used_at is only written once an hour, so expiry allows
 // that much slack and never cuts a device off early.
 const DAY_MS = 86_400_000;
 const LAST_USED_GRANULARITY_MS = 3_600_000;
 
-/** DEVICE_IDLE_DAYS as whole days ("30" or "30d"), or null when unset, "off", "0" or unparseable. */
+const DEFAULT_IDLE_DAYS = 90;
+// A century: past this, expiry dates would overflow Date, so treat larger values as this.
+const MAX_IDLE_DAYS = 36_500;
+
+/**
+ * DEVICE_IDLE_DAYS as whole days ("30" or "30d"), or null when turned off ("off", "never", "none", "false", "0").
+ * Unset or unreadable means the default: a typo must not quietly turn expiry off.
+ */
 export function deviceIdleDays(env: Env): number | null {
-  const m = setting(env.DEVICE_IDLE_DAYS).match(/^(\d+)\s*(?:d|days?)?$/i);
-  const n = m ? Number(m[1]) : 0;
-  return n >= 1 ? n : null;
+  const v = (env.DEVICE_IDLE_DAYS ?? "").trim();
+  if (/^(off|never|none|false|-)$/i.test(v)) return null;
+  const m = v.match(/^(\d+)\s*(?:d|days?)?$/i);
+  if (!m) return DEFAULT_IDLE_DAYS;
+  const days = Number(m[1]);
+  return days === 0 ? null : Math.min(days, MAX_IDLE_DAYS);
+}
+
+/** The oldest last use (ISO) a device may have and still work, or null when expiry is off. */
+function idleCutoff(env: Env, now = Date.now()): string | null {
+  const days = deviceIdleDays(env);
+  return days ? new Date(now - days * DAY_MS - LAST_USED_GRANULARITY_MS).toISOString() : null;
 }
 
 /** When a device expires for going unused (ISO), or null when DEVICE_IDLE_DAYS is off. */
@@ -360,11 +377,29 @@ function expiredLogin(env: Env): Response {
   );
 }
 
+/**
+ * Mark devices as used now (at most once an hour each), e.g. when a webhook they registered was delivered.
+ * A device that has already expired stays expired: only logging in again brings it back.
+ */
+export async function touchDevices(env: Env, ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const now = Date.now();
+  await db(env).run(
+    `UPDATE devices SET last_used_at = ?
+     WHERE id IN (${unique.map(() => "?").join(", ")}) AND (last_used_at IS NULL OR last_used_at < ?)
+       AND COALESCE(last_used_at, created_at) >= ?`,
+    new Date(now).toISOString(),
+    ...unique,
+    new Date(now - LAST_USED_GRANULARITY_MS).toISOString(),
+    idleCutoff(env, now) ?? "",
+  );
+}
+
 /** Cron: revoke devices unused past DEVICE_IDLE_DAYS, and their webhooks. Returns how many. */
 export async function purgeIdleDevices(env: Env, now = Date.now()): Promise<number> {
-  const days = deviceIdleDays(env);
-  if (!days) return 0;
-  const cutoff = new Date(now - days * DAY_MS - LAST_USED_GRANULARITY_MS).toISOString();
+  const cutoff = idleCutoff(env, now);
+  if (!cutoff) return 0;
   const [, gone] = await db(env).batch(
     [`DELETE FROM webhooks WHERE device_id IN (SELECT id FROM devices WHERE COALESCE(last_used_at, created_at) < ?)`, cutoff],
     [`DELETE FROM devices WHERE COALESCE(last_used_at, created_at) < ? RETURNING id`, cutoff],
