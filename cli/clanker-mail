@@ -35,6 +35,9 @@ Reading
                                          Save as a file for a person to open (default ~/Downloads)
   clanker-mail read <id> --screenshot [PATH] [--width N] [--remote-images]
                                          Render the email to a PNG (default ~/Downloads; offline by default)
+  clanker-mail read <id> --ui-link [--port 4123]
+                                         Print links that open the email in the Worker's web UI and in a
+                                         local UI (started in the background if not running)
   clanker-mail thread <id> [--full]            Whole conversation (quoted history hidden unless --full)
   clanker-mail attachment <id> [N] [-o PATH]   Save attachment N (0-based), or all of them into -o DIR/
                                          (default ~/Downloads). A new folder with a dot needs the /.
@@ -54,7 +57,7 @@ Organizing
                                          delete moves to trash (30 days); restore puts mail back in the inbox
 
 Web UI & MCP
-  clanker-mail ui [DIR] [--port 4123] [--no-open] [--builtin]
+  clanker-mail ui [DIR] [--port 4123] [--no-open] [--builtin] [--idle-timeout SECS]
                                          Start a local web UI & /api/* proxy on 127.0.0.1
                                          Uses DIR, or ~/.config/clanker-mail/ui/ if present, else the built-in UI
   clanker-mail ui --eject [DIR] [--force]      Write the built-in UI + API.md to DIR (default ~/.config/clanker-mail/ui)
@@ -88,11 +91,12 @@ function parseArgs(argv) {
   const valued = new Set([
     "limit", "out", "to", "cc", "subject", "body", "body_file", "html_file", "timeout", "from",
     "before", "max_chars", "attach", "as", "url", "name", "in", "width", "port", "dir", "reply", "forward",
+    "idle_timeout",
   ]);
   const multi = new Set(["attach"]);
   // Value is optional: "--save" alone, "--save path" or "--save=path".
   // "--token" alone prompts for it; a token starting with "-" needs "--token=...".
-  const optional = new Set(["save", "screenshot", "token", "eject"]);
+  const optional = new Set(["save", "screenshot", "ui_link", "token", "eject"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
@@ -2101,6 +2105,72 @@ function safeStaticFile(rootReal, reqPathname) {
   }
 }
 
+/**
+ * Print links that open the message in the Worker's web UI (works from anywhere) and in a local UI on
+ * this machine, for a person to click. If one can't be made, print the other and say why.
+ */
+async function linkMessage(id, opts) {
+  if (opts.ui_link !== true) die("--ui-link takes no value");
+  if (!/^[\w-]+$/.test(id)) die(`invalid message id: ${id}`);
+  await api("GET", `/api/messages/${id}?peek=1`); // a missing message fails here, not in the browser
+  const cfg = config();
+  const problems = [];
+  let web = null;
+  const res = await fetch(cfg.url + "/auth/info", { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  if (res?.ok) web = `${cfg.url}/ui#/m/${id}`;
+  else if (res?.status === 404) problems.push("web: this Worker's web UI is turned off (HOSTED_UI)");
+  else problems.push(res ? `web: ${cfg.url}/auth/info returned ${res.status}` : `web: could not reach ${cfg.url}`);
+  let local = null;
+  try {
+    local = `${await ensureLocalUi(opts)}/#/m/${id}`;
+  } catch (e) {
+    problems.push(`local: ${e.message}`);
+  }
+  if (!web && !local) die(`no link: ${problems.join("; ")}. Use --save or --screenshot`);
+  for (const p of problems) process.stderr.write(`clanker-mail: ${p}\n`);
+  if (opts.json || opts.json_full) return console.log(JSON.stringify({ web, local }));
+  if (web) console.log(`web:   ${web}`);
+  if (local) console.log(`local: ${local}`);
+}
+
+const LOCAL_UI_IDLE_SECS = 30 * 60;
+
+/** The clanker-mail UI on this port, if one is running: { worker }. */
+async function localUiAt(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/.clanker-mail-ui`, { signal: AbortSignal.timeout(1000) });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reuse the local UI on the port, or start one in the background that stops once unused. Returns its URL; throws if it can't. */
+async function ensureLocalUi(opts) {
+  const cfg = config();
+  const port = opts.port === undefined ? 4123 : Number(opts.port);
+  if (!/^\d+$/.test(String(opts.port ?? port)) || port < 1 || port > 65535) throw new Error(`invalid port: ${opts.port}`);
+  let info = await localUiAt(port);
+  if (!info) {
+    const child = spawn(
+      process.execPath,
+      [process.argv[1], "ui", "--no-open", "--port", String(port), "--idle-timeout", String(LOCAL_UI_IDLE_SECS)],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    let exited = false;
+    child.on("error", () => { exited = true; });
+    child.on("exit", () => { exited = true; });
+    child.unref();
+    for (let i = 0; i < 50 && !info && !exited; i++) {
+      await sleep(100);
+      info = await localUiAt(port);
+    }
+    if (!info) throw new Error(`could not start a UI on 127.0.0.1:${port} (port in use? pass --port N)`);
+  }
+  if (info.worker !== cfg.url) throw new Error(`the UI on port ${port} belongs to another Worker (${info.worker}); pass --port N`);
+  return `http://127.0.0.1:${port}`;
+}
+
 function openBrowser(url) {
   const cmd = process.platform === "darwin" ? ["open", [url]]
     : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
@@ -2184,10 +2254,24 @@ async function runUi(pos, opts) {
     if (wantPort < 0 || wantPort > 65535) die(`invalid port: ${opts.port}`);
   }
 
+  let idleSecs = 0;
+  if (opts.idle_timeout !== undefined) {
+    if (!/^\d+$/.test(String(opts.idle_timeout)) || Number(opts.idle_timeout) < 1) die(`invalid --idle-timeout: ${opts.idle_timeout}`);
+    idleSecs = Number(opts.idle_timeout);
+  }
+
   let actualPort = wantPort;
   const activeAborts = new Set();
+  let inFlight = 0;
+  let lastActive = Date.now();
 
   const server = http.createServer(async (req, res) => {
+    inFlight++;
+    lastActive = Date.now();
+    res.on("close", () => {
+      inFlight--;
+      lastActive = Date.now();
+    });
     try {
       if (!validLocalHost(req.headers.host, actualPort)) {
         res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
@@ -2199,6 +2283,12 @@ async function runUi(pos, opts) {
         return res.end(JSON.stringify({ error: "invalid request path" }));
       }
       const reqUrl = new URL(rawUrl, `http://127.0.0.1:${actualPort}`);
+
+      // Lets `read --ui-link` find this server and check it serves the same Worker.
+      if (reqUrl.pathname === "/.clanker-mail-ui") {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        return res.end(JSON.stringify({ worker: cfg.url, pid: process.pid }));
+      }
 
       if (reqUrl.pathname.startsWith("/api/")) {
         const method = req.method ?? "GET";
@@ -2366,6 +2456,12 @@ async function runUi(pos, opts) {
     };
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
+    // An open tab keeps polling the inbox, so idle means no tab is open.
+    if (idleSecs) {
+      setInterval(() => {
+        if (inFlight === 0 && Date.now() - lastActive >= idleSecs * 1000) stop();
+      }, Math.min(idleSecs * 1000, 30_000)).unref();
+    }
   });
 }
 
@@ -2558,8 +2654,12 @@ async function main() {
   const screenshotting = opts.screenshot !== undefined;
   if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--save works only with read");
   if (screenshotting && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--screenshot works only with read");
-  if (saving && screenshotting) die("--save and --screenshot can't be combined");
-  const uiOnly = ["eject", "port", "dir", "builtin", "no_open", "force"].find((k) => opts[k] !== undefined);
+  const linking = opts.ui_link !== undefined;
+  if (linking && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--ui-link works only with read");
+  if ([saving, screenshotting, linking].filter(Boolean).length > 1) die("--save, --screenshot and --ui-link can't be combined");
+  // read --ui-link takes --port: the local UI's port.
+  const uiOnly = ["eject", "port", "dir", "builtin", "no_open", "force", "idle_timeout"]
+    .find((k) => opts[k] !== undefined && !(k === "port" && linking));
   if (uiOnly && !["ui", "help", "-h", "--help", undefined].includes(cmd)) die(`--${uiOnly.replace(/_/g, "-")} works only with ui`);
   const draftOnly = ["reply", "forward"].find((k) => opts[k] !== undefined);
   if (draftOnly && !["draft", "help", "-h", "--help", undefined].includes(cmd)) die(`--${draftOnly} works only with draft`);
@@ -2569,6 +2669,9 @@ async function main() {
   }
   if (screenshotting && !pos.length && typeof opts.screenshot === "string" && /^[\w-]+$/.test(opts.screenshot)) {
     [pos[0], opts.screenshot] = [opts.screenshot, true];
+  }
+  if (linking && !pos.length && typeof opts.ui_link === "string" && /^[\w-]+$/.test(opts.ui_link)) {
+    [pos[0], opts.ui_link] = [opts.ui_link, true];
   }
 
   switch (cmd) {
@@ -2636,6 +2739,7 @@ async function main() {
     case "show": {
       const id = pos[0] ?? die("usage: clanker-mail read <id>");
       if (screenshotting) return screenshotMessage(id, opts);
+      if (linking) return linkMessage(id, opts);
       if (saving) return saveMessage(id, opts);
       if (opts.raw || opts.html) {
         const res = await api("GET", `/api/messages/${id}/${opts.raw ? "raw" : "html"}`, null, { raw: true });

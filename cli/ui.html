@@ -495,6 +495,7 @@ const state = {
   drafts: [],
   nextCursor: null,
   selectedId: null,
+  selectedKind: null,
   thread: null,
   selectedDraft: null,
   composeMode: null,
@@ -619,7 +620,27 @@ function goFolder(folder) {
   loadMessages();
 }
 
+// The address names the open message (#/m/<id>) or draft (#/d/<id>), so an agent can link to it.
+// Only on a change of selection, so the list rendering before a linked message opens keeps the link.
+let syncedHash = "";
+function syncHash() {
+  const want = state.selectedId ? "#/" + (state.selectedKind || "m") + "/" + encodeURIComponent(state.selectedId) : "";
+  if (want === syncedHash) return;
+  syncedHash = want;
+  if (location.hash !== want) history.replaceState(null, "", want || location.pathname + location.search);
+}
+
+function openFromHash() {
+  const m = /^#\/([md])\/([\w-]+)$/.exec(location.hash);
+  if (!m || (m[2] === state.selectedId && m[1] === state.selectedKind)) return;
+  if (m[1] === "d") selectDraft(m[2]);
+  else selectMessage(m[2]);
+}
+
+window.addEventListener("hashchange", openFromHash);
+
 function renderList() {
+  syncHash();
   const el = $("list");
   if (!state.q && state.folder === "drafts") {
     if (!state.drafts.length) {
@@ -786,6 +807,7 @@ async function loadMessages({ append = false } = {}) {
 async function selectDraft(id) {
   const seq = ++state.selectSeq;
   state.selectedId = id;
+  state.selectedKind = "d";
   state.thread = null;
   $("app").classList.add("reading");
   renderList();
@@ -910,19 +932,16 @@ async function deleteDraft(id) {
 async function selectMessage(id) {
   const seq = ++state.selectSeq;
   state.selectedId = id;
+  state.selectedKind = "m";
   state.selectedDraft = null;
   $("app").classList.add("reading");
   renderList();
   $("reader").innerHTML = '<div class="empty">Loading…</div>';
   try {
-    const full = await api("GET", "/api/messages/" + encodeURIComponent(id));
+    // Peek: mail here is mostly the agent's, and reading it must not hide it from the agent's unread
+    // list. "Mark read" does that on purpose.
+    const full = await api("GET", "/api/messages/" + encodeURIComponent(id) + "?peek=1");
     if (seq !== state.selectSeq) return;
-    const idx = state.messages.findIndex((m) => m.id === id);
-    if (idx !== -1 && !state.messages[idx].is_read) {
-      state.messages[idx].is_read = true;
-      loadStatus().catch(() => {});
-      renderList();
-    }
     const inc = full.deleted_at ? "?include_deleted=1" : "";
     const thread = await api("GET", "/api/threads/" + encodeURIComponent(full.thread_id) + inc);
     if (seq !== state.selectSeq) return;
@@ -1586,6 +1605,7 @@ async function boot() {
   try {
     await loadStatus();
     await loadMessages();
+    openFromHash();
     watchInbox();
   } catch (e) {
     if (e.status === 401) {

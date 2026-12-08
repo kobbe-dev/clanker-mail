@@ -53,7 +53,7 @@ const FIXTURES = [
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
 
 /** bundle: {cli, skill} served at /cli and /skill and advertised in x-clanker-mail-* headers (servedCli overrides the body). */
-async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false } = {}) {
+async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false, hostedUi = true } = {}) {
   const reqs = [];
   const draftStore = drafts.map((d) => ({ ...d }));
   const server = http.createServer(async (req, res) => {
@@ -72,6 +72,7 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
     };
     const parts = url.pathname.split("/").filter(Boolean);
     const byId = (id) => messages.find((m) => m.id === id);
+    if (url.pathname === "/auth/info") return hostedUi === 503 ? send(503, { error: "unavailable" }) : hostedUi ? send(200, { hosted_ui: true }) : send(404, { error: "not found" });
     if (url.pathname === "/api/status") {
       return send(200, {
         address: SELF, worker_version: "1.0.0", unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
@@ -1688,6 +1689,117 @@ test("ui: serves an explicit directory with SPA fallback and blocks symlink esca
       await ui.close();
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+const freePort = () => new Promise((resolve) => {
+  const s = http.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+test("read --ui-link: web and local links, local UI started once and reused, unread left alone", async () => {
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-link-"));
+  const port = String(await freePort());
+  const env = { XDG_CONFIG_HOME: xdg, CLANKER_MAIL_NO_UPDATE: "1" };
+  const uiInfo = async () => JSON.parse((await rawHttp(+port, { path: "/.clanker-mail-ui", headers: { host: `127.0.0.1:${port}` } })).body);
+  let pid;
+  try {
+    await withWorker({}, async (w) => {
+      const r = await run(w, ["read", "wide333333", "--ui-link", "--port", port], { env });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.err, "");
+      assert.equal(r.out, `web:   ${w.url}/ui#/m/wide333333\nlocal: http://127.0.0.1:${port}/#/m/wide333333\n`);
+      assert.equal(w.reqs.find((x) => x.path === "/api/messages/wide333333").query.peek, "1");
+      assert.equal(mutations(w).length, 0);
+      ({ pid } = await uiInfo());
+      assert.equal((await uiInfo()).worker, w.url);
+
+      const j = await run(w, ["read", "--ui-link", "pad2222222", "--json", "--port", port], { env });
+      assert.equal(j.code, 0, j.err);
+      assert.deepEqual(JSON.parse(j.out), { web: `${w.url}/ui#/m/pad2222222`, local: `http://127.0.0.1:${port}/#/m/pad2222222` });
+      assert.equal((await uiInfo()).pid, pid, "reused the running UI");
+
+      const missing = await run(w, ["read", "nope000000", "--ui-link", "--port", port], { env });
+      assert.notEqual(missing.code, 0);
+      assert.match(missing.err, /no message nope000000/);
+
+      const bad = await run(w, ["read", "wide333333", "--ui-link", "local"], { env });
+      assert.notEqual(bad.code, 0);
+      assert.match(bad.err, /--ui-link takes no value/);
+
+      const combined = await run(w, ["read", "wide333333", "--ui-link", "--save"], { env });
+      assert.notEqual(combined.code, 0);
+      assert.match(combined.err, /can't be combined/);
+
+      const portAlone = await run(w, ["read", "wide333333", "--port", port], { env });
+      assert.notEqual(portAlone.code, 0);
+      assert.match(portAlone.err, /--port works only with ui/);
+    });
+
+    // The local UI serves another Worker: still print the web link, and say why local is missing.
+    await withWorker({}, async (other) => {
+      const r = await run(other, ["read", "wide333333", "--ui-link", "--port", port], { env });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, `web:   ${other.url}/ui#/m/wide333333\n`);
+      assert.match(r.err, /local: the UI on port \d+ belongs to another Worker/);
+    });
+  } finally {
+    if (pid) try { process.kill(pid); } catch {}
+  }
+});
+
+test("read --ui-link: hosted UI off prints only the local link; neither fails", async () => {
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), "clanker-mail-link-"));
+  const port = String(await freePort());
+  let pid;
+  try {
+    await withWorker({ hostedUi: false }, async (w) => {
+      const r = await run(w, ["read", "wide333333", "--ui-link", "--port", port], { env: { XDG_CONFIG_HOME: xdg, CLANKER_MAIL_NO_UPDATE: "1" } });
+      assert.equal(r.code, 0, r.err);
+      assert.equal(r.out, `local: http://127.0.0.1:${port}/#/m/wide333333\n`);
+      assert.match(r.err, /web: this Worker's web UI is turned off \(HOSTED_UI\)/);
+      ({ pid } = JSON.parse((await rawHttp(+port, { path: "/.clanker-mail-ui", headers: { host: `127.0.0.1:${port}` } })).body));
+
+      // Port taken by something that isn't a clanker-mail UI: no local link, and no web link either.
+      const squatter = http.createServer((_, res) => { res.writeHead(404); res.end(); });
+      const busy = await new Promise((resolve) => squatter.listen(0, "127.0.0.1", () => resolve(squatter.address().port)));
+      try {
+        const none = await run(w, ["read", "wide333333", "--ui-link", "--port", String(busy)], { env: { XDG_CONFIG_HOME: xdg } });
+        assert.notEqual(none.code, 0);
+        assert.match(none.err, /no link: web: .*HOSTED_UI.*; local: could not start a UI on 127\.0\.0\.1:\d+ .*Use --save or --screenshot/);
+      } finally {
+        squatter.close();
+      }
+    });
+    // A Worker error isn't the UI being off.
+    await withWorker({ hostedUi: 503 }, async (w) => {
+      const r = await run(w, ["read", "wide333333", "--ui-link", "--port", String(await freePort())], { env: { XDG_CONFIG_HOME: xdg, CLANKER_MAIL_NO_UPDATE: "1" } });
+      assert.equal(r.code, 0, r.err);
+      const local = new URL(r.out.match(/^local: (\S+)$/m)[1]);
+      const ui = JSON.parse((await rawHttp(+local.port, { path: "/.clanker-mail-ui", headers: { host: local.host } })).body);
+      try { process.kill(ui.pid); } catch {}
+      assert.match(r.err, /web: http:\/\/127\.0\.0\.1:\d+\/auth\/info returned 503/);
+      assert.doesNotMatch(r.err, /HOSTED_UI/);
+    });
+  } finally {
+    if (pid) try { process.kill(pid); } catch {}
+  }
+});
+
+test("ui --idle-timeout: stops once nothing has used it for that long", async () => {
+  await withWorker({}, async (w) => {
+    const ui = await startUi(["--idle-timeout", "1"], { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "t" });
+    const started = Date.now();
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("UI still running after 5s")), 5000);
+      const check = setInterval(async () => {
+        try {
+          await rawHttp(ui.port, { path: "/.clanker-mail-ui", headers: { host: `127.0.0.1:${ui.port}` } });
+        } catch {
+          clearInterval(check); clearTimeout(t); resolve();
+        }
+      }, 3000);
+    }).finally(() => ui.close());
+    assert.ok(Date.now() - started >= 1000);
   });
 });
 

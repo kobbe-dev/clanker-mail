@@ -161,6 +161,7 @@ clanker-mail setup-check
 ```bash
 clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
 clanker-mail read <id> [--links] [--screenshot]    # read text, extract links, or render PNG
+clanker-mail read <id> --ui-link                   # links that open it in the web UI
 clanker-mail wait --to claude+github@… --links     # block until a matching email lands
 clanker-mail send --to a@b.com --subject "Hi" --body "Hello"
 clanker-mail reply <id> --body "Sounds good"
@@ -214,6 +215,8 @@ Open `https://<your-worker>/ui` in any browser (sign in via email-code pairing, 
 
 - **Full inbox** — Inbox, Sent, Drafts, Archive, Trash, and `⌘K` command palette
 - **1-click Copy ref** — copy `clanker-mail read <id>` or `clanker-mail thread <id>` straight into an agent prompt
+- **Links to a message** — `#/m/<id>` opens it; agents print one with `clanker-mail read <id> --ui-link`
+- **Leaves mail unread** — opening a message doesn't mark it read, so the agent still sees it; use **Mark read**
 - **Safe HTML rendering** — sandboxed iframes with remote resources blocked
 - **Customizable** — `clanker-mail ui --eject` exports a single-file `index.html` + `API.md`
 
