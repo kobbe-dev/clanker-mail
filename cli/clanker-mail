@@ -2698,9 +2698,34 @@ async function runMcp() {
 
 // ------------------------------------------------------------ commands
 
+const HELP_ALIASES = { ls: "inbox", show: "read", fwd: "forward", att: "attachment" };
+
+/** The HELP lines for `cmd` (its usage lines and their indented continuations), or all of HELP. */
+function commandHelp(cmd) {
+  const name = HELP_ALIASES[cmd] ?? cmd;
+  const out = [];
+  let keep = false;
+  for (const line of HELP.split("\n")) {
+    const usage = line.match(/^  clanker-mail (.*)$/);
+    if (usage) {
+      // The words before the first argument: "archive | delete | restore <id>..." names three commands.
+      const words = usage[1].split(/\s{2,}/)[0].split(/\s+/);
+      const names = words.slice(0, Math.max(1, words.findIndex((w) => /^[<[-]/.test(w)))).join(" ");
+      // ("draft show|edit|send|delete" is the draft command, not delete.)
+      keep = names.split(/\s+\|\s+/).some((n) => n.split(/\s+/)[0] === name);
+    } else if (!/^ {10,}\S/.test(line)) {
+      keep = false;
+    }
+    if (keep) out.push(line);
+  }
+  return out.length ? `${out.join("\n")}\n` : HELP;
+}
+
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const { pos, opts } = parseArgs(rest);
+  // `clanker-mail <command> --help` must never run the command (logout, send, setup-check…).
+  if (opts.help && cmd !== undefined) return process.stdout.write(commandHelp(cmd));
   const saving = opts.save !== undefined;
   const screenshotting = opts.screenshot !== undefined;
   if (saving && !["read", "show", "help", "-h", "--help", undefined].includes(cmd)) die("--save works only with read");

@@ -1441,6 +1441,24 @@ test("setup-check: sends, waits for the reply, and ticks off every step", async 
   assert.match(out, /All set/);
 });
 
+test("<command> --help prints that command's usage and never runs it", async () => {
+  await withAuthWorker({}, async ({ w, go }) => {
+    const env = { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } };
+    const check = await go(["setup-check", "--help"], env);
+    assert.equal(check.code, 0, check.err);
+    assert.match(check.out, /^  clanker-mail setup-check \[--to ADDR\]/);
+    assert.doesNotMatch(check.out, /Reading/);
+    const logout = await go(["logout", "-h"], env);
+    assert.match(logout.out, /clanker-mail logout +Revoke/);
+    const del = await go(["delete", "--help"], env);
+    assert.match(del.out, /archive \| delete \| restore/);
+    assert.doesNotMatch(del.out, /draft/);
+    const show = await go(["show", "--help"], env);
+    assert.match(show.out, /clanker-mail read <id>/);
+    assert.deepEqual(w.reqs, []); // nothing reached the Worker
+  });
+});
+
 test("setup-check: a sending-domain error points at onboarding the exact domain", async () => {
   const { out, code } = await setupCheckRun({
     "POST /api/setup-check": [502, { error: "send failed: domain not onboarded", code: "E_SENDER_DOMAIN_NOT_AVAILABLE", links: LINKS }],
