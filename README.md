@@ -108,6 +108,8 @@ Cloudflare asks for a payment method before it turns on R2, even within the free
 
 Recipient, send and attachment limits are optional Worker settings, listed under [Reference](#reference).
 
+For the trust model and a hardening checklist, see [SECURITY.md](SECURITY.md).
+
 ## Reference
 
 <details>
