@@ -102,7 +102,7 @@ const TOOLS: ToolDef[] = [
       type: "object",
       properties: {
         from: { type: "string", description: "Match sender address substring." },
-        to: { type: "string", description: "Match delivered-to address (e.g. claude+stripe@domain)." },
+        to: { type: "string", description: "Match delivered-to address (e.g. claude+github@domain)." },
         subject: { type: "string", description: "Match subject substring." },
         since: { type: "string", description: "ISO-8601 timestamp; only match emails arriving after this (default: 2 minutes ago)." },
         timeout_seconds: { type: "integer", minimum: 1, maximum: 60, description: "Seconds to wait (1–60, default 30)." },
