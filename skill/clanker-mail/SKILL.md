@@ -1,6 +1,6 @@
 ---
 name: clanker-mail
-description: Your own email address, via the `clanker-mail` CLI (a Cloudflare Worker inbox). Use when the user asks you to email someone, send/reply to/forward a message, check "your inbox" / "your email", wait for a reply, or when a task needs a working inbox — signups, verification codes, magic links, receiving or sending files. Not for the user's personal Gmail/Outlook.
+description: Your own email address, via the `clanker-mail` CLI. Use for anything that needs email. Not the user's personal inbox.
 ---
 
 # Your email (`clanker-mail`)
