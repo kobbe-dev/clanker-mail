@@ -5,6 +5,8 @@
 ## Layout
 
 - `src/index.ts` — Worker HTTP API, inbound `email()`, outbound `env.EMAIL.send()`, and scheduled trash purge.
+- `src/auth.ts` — All access control: `authenticate()` (the gate for `/api/*` and `/mcp`), device tokens, email pairing, hosted UI sessions/CSRF, Cloudflare Access, and inbound DMARC trust. Keep auth code here and `SECURITY.md` in sync with it.
+- `src/common.ts` — `Env`, settings parsing, HTTP helpers, and the agent's own-address rules, shared by the other modules.
 - `src/mcp.ts` — Stateless Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0) wrapping the internal API.
 - `src/mailbox.ts` — `Mailbox` SQLite Durable Object, schema/migrations, `Db` wrapper, and long-polling `waitFor`.
 - `src/dist.ts` — Bundles `cli/clanker-mail` (inlining `cli/ui.html`), `skill/clanker-mail/SKILL.md`, and `install.sh` as text modules (`wrangler.jsonc` `rules`) for self-updating assets.
