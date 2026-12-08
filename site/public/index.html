@@ -71,6 +71,7 @@ header {
 header nav { display: flex; gap: 20px; font-size: 15px; color: var(--fg2); }
 header nav a { text-decoration: none; }
 header nav a:hover { color: var(--fg); }
+header .btn-gh { min-height: 38px; padding: 0 14px; font-size: 14px; }
 
 /* Hero */
 h1 {
@@ -91,6 +92,7 @@ h1 {
 .btn {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
   min-height: 44px;
   padding: 0 18px;
   border-radius: 8px;
@@ -101,6 +103,27 @@ h1 {
   text-decoration: none;
 }
 .btn:hover { opacity: 0.9; }
+.btn-gh {
+  background: transparent;
+  color: var(--fg);
+  border: 1px solid var(--line);
+}
+.btn-gh:hover { opacity: 1; border-color: var(--fg2); background: var(--code); }
+.gh { width: 18px; height: 18px; flex: none; display: block; }
+.oss {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+  color: var(--fg2);
+  text-decoration: none;
+}
+.oss:hover { color: var(--fg); border-color: var(--fg2); }
+.oss .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
 .cta .lnk { font-size: 15px; }
 
 /* Code */
@@ -200,6 +223,8 @@ footer {
 }
 footer nav { display: flex; gap: 16px; }
 footer a { text-decoration: none; }
+footer nav a { display: inline-flex; align-items: center; gap: 6px; }
+footer .gh { width: 15px; height: 15px; }
 footer a:hover { color: var(--fg); }
 
 @media (max-width: 560px) {
@@ -215,6 +240,7 @@ footer a:hover { color: var(--fg); }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true"><symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol></svg>
 <div class="col">
 
 <header>
@@ -229,14 +255,15 @@ footer a:hover { color: var(--fg); }
     </svg>
     <span>clanker-mail</span>
   </a>
-  <nav aria-label="Primary"><a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">GitHub</a></nav>
+  <nav aria-label="Primary"><a class="btn btn-gh" data-track="GitHub (header)" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>GitHub</span></a></nav>
 </header>
 
 <main>
+  <a class="oss" href="https://github.com/kobbe-dev/clanker-mail/blob/main/LICENSE" target="_blank" rel="noopener"><span class="dot" aria-hidden="true"></span>Open source · MIT License</a>
   <h1>Your agent's own email, so it doesn't need yours.</h1>
   <p class="lead">Let it do tasks that need an email address, without giving it access to your real inbox.</p>
   <div class="cta">
-    <a class="btn" href="#setup">Set it up</a>
+    <a class="btn" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>View on GitHub</span></a>
     <a class="lnk" href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a>
   </div>
 
@@ -323,9 +350,9 @@ agent › <span class="cmd">$ clanker-mail inbox --unread --to claude+finn@agent
 </main>
 
 <footer>
-  <span>One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments · MIT License</span>
+  <span>One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments · Open source, MIT License</span>
   <nav aria-label="Footer">
-    <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">GitHub</a>
+    <a data-track="GitHub (footer)" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>GitHub</span></a>
     <a href="/llms.txt">llms.txt</a>
   </nav>
 </footer>
@@ -366,7 +393,8 @@ agent › <span class="cmd">$ clanker-mail inbox --unread --to claude+finn@agent
     });
   }
   trackClicks('a[href^="https://deploy.workers.cloudflare.com/"]', "Deploy");
-  trackClicks('a[href^="https://github.com/kobbe-dev/clanker-mail"]', "GitHub", function (a) { return { link: a.textContent.trim() }; });
+  trackClicks('a[href^="https://github.com/kobbe-dev/clanker-mail"]:not(.oss)', "GitHub", function (a) { return { link: a.dataset.track || a.textContent.trim() }; });
+  trackClicks('a.oss', "License");
 
   copyBtn.addEventListener("click", function () {
     const el = document.getElementById("agent-prompt-text");
