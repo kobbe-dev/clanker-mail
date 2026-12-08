@@ -127,21 +127,115 @@ h1 {
 .cta .lnk { font-size: 15px; }
 
 /* Code */
-pre, code { font-family: var(--mono); }
-pre {
+code { font-family: var(--mono); }
+
+/* Agent session example */
+.session {
   margin: 0;
-  padding: 18px 20px;
   background: var(--code);
-  border-radius: 10px;
-  font-size: 12px;
-  line-height: 1.7;
-  color: var(--fg2);
-  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
 }
-pre .you { color: var(--fg); }
-pre .cmd { color: var(--cmd); }
-pre .ok { color: var(--ok); }
-pre .rule { opacity: 0.55; }
+.session .bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font: 12px var(--mono);
+  color: var(--fg2);
+}
+.session .dots { display: flex; gap: 6px; }
+.session .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.session .log {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 24px 20px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.session .log p { margin: 0; }
+.session .me {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 10px 14px;
+  background: #24272c;
+  border-radius: 14px 14px 4px 14px;
+}
+.session .ai { display: flex; gap: 12px; }
+.session .avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--bg);
+}
+.session .avatar svg { width: 16px; height: 16px; }
+.session .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding-top: 2px; }
+.session .addr { font: 13px var(--mono); color: var(--fg2); overflow-wrap: anywhere; }
+.session .tool {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 12px/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.session .call { padding: 8px 12px 8px calc(12px + 2ch); text-indent: -2ch; color: var(--cmd); }
+.session .call .ps { color: var(--fg2); }
+.session .nw { white-space: nowrap; }
+.session .out {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--fg2);
+}
+.session .ok { color: var(--ok); }
+.session .searches { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.session .searches li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.session .searches span { color: var(--fg2); }
+.session .divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg2);
+}
+.session .divider::before, .session .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.session .deal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: rgba(111, 210, 154, 0.06);
+  border: 1px solid rgba(111, 210, 154, 0.3);
+  border-radius: 10px;
+}
+.session .deal b { display: block; font-weight: 600; }
+.session .deal > div { min-width: 0; }
+.session .deal small { display: block; font: 12px var(--mono); color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session .price { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.session .sent { font-size: 14px; }
 code {
   font-size: 0.85em;
   background: var(--code);
@@ -230,9 +324,18 @@ footer a:hover { color: var(--fg); }
 @media (max-width: 560px) {
   .col { padding-top: 28px; }
   header { margin-bottom: 44px; }
-  pre { font-size: 11px; padding: 14px; }
+  .session .log { padding: 20px 14px; gap: 18px; }
+  .session .me { max-width: 92%; }
+  .session .ai { gap: 10px; }
+  .session .avatar { width: 24px; height: 24px; }
+  .session .avatar svg { width: 14px; height: 14px; }
   .prompt { flex-direction: column; align-items: stretch; }
   .copy-btn { align-self: flex-start; }
+}
+@media (max-width: 380px) {
+  .session .log { padding: 18px 12px; }
+  .session .avatar { display: none; }
+  .session .divider { font-size: 11px; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
@@ -267,22 +370,44 @@ footer a:hover { color: var(--fg); }
     <a class="lnk" href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a>
   </div>
 
-<pre tabindex="0" role="img" aria-label="Example: an agent signs up for a secondhand marketplace with its own address, verifies by email, saves searches, and the next morning emails you the one alert that fits."><span class="you">you   › My agents are maxing out the CPU. Make an account on finn.no (a secondhand
-        marketplace) and save searches for an upgrade in my price range.</span>
-
-agent › Signing up as claude+finn@agent.yourdomain.com …
-<span class="cmd">        $ clanker-mail wait --to claude+finn@agent.yourdomain.com --links</span>
-<span class="ok">        ✓ FINN · "Verify your email address"</span>  [1] https://www.finn.no/…
-        Verified. Saved searches, with email alerts on:
-          • Ryzen 9 7950X under 4 000 kr
-          • Ryzen 7 7700X under 2 500 kr
-          • AM5 motherboard under 2 000 kr
-
-<span class="rule">── next morning, a scheduled agent ──────────────────────────────────</span>
-
-agent › <span class="cmd">$ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com</span>
-        4 new alerts. One fits: Ryzen 9 7950X + AM5 board, 5 200 kr for both.
-        <span class="ok">Sent it to your email:</span> https://www.finn.no/recommerce/forsale/item/…</pre>
+<figure class="session" aria-label="Example agent session">
+    <div class="bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>agent session</span></div>
+    <div class="log">
+      <p class="me">My agents are maxing out the CPU. Make an account on finn.no (a secondhand marketplace) and save searches for an upgrade in my price range.</p>
+      <div class="ai">
+        <span class="avatar" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="4" r="1.75" fill="currentColor"/><path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/><path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <div class="body">
+          <p>Signing up as <span class="addr">claude+finn@agent.yourdomain.com</span></p>
+          <div class="tool">
+            <div class="call"><span class="ps">$</span> clanker-mail wait <span class="nw">--to</span> claude+finn@agent.yourdomain.com <span class="nw">--links</span></div>
+            <div class="out"><span class="ok">✓ FINN · "Verify your email address"</span><span>https://www.finn.no/…</span></div>
+          </div>
+          <p>Verified. Saved searches, with email alerts on:</p>
+          <ul class="searches">
+            <li>Ryzen 9 7950X <span>under 4 000 kr</span></li>
+            <li>Ryzen 7 7700X <span>under 2 500 kr</span></li>
+            <li>AM5 motherboard <span>under 2 000 kr</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="divider">Next morning · scheduled agent</div>
+      <div class="ai">
+        <span class="avatar" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><circle cx="16" cy="4" r="1.75" fill="currentColor"/><path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/><path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <div class="body">
+          <div class="tool">
+            <div class="call"><span class="ps">$</span> clanker-mail inbox <span class="nw">--unread</span> <span class="nw">--to</span> claude+finn@agent.yourdomain.com</div>
+            <div class="out"><span>4 new alerts</span></div>
+          </div>
+          <p>One fits:</p>
+          <div class="deal">
+            <div><b>Ryzen 9 7950X + AM5 board</b><small>finn.no/recommerce/forsale/item/…</small></div>
+            <span class="price">5 200 kr</span>
+          </div>
+          <p class="sent ok">✓ Sent it to your email</p>
+        </div>
+      </div>
+    </div>
+  </figure>
 
   <h2>Example use cases</h2>
   <ul>
