@@ -1860,6 +1860,26 @@ test("status shows extra configured senders when addresses has multiple entries"
   );
 });
 
+test("status labels full access emails as the user's own and domains separately", async () => {
+  await withAuthWorker(
+    {
+      "GET /api/status": [
+        200,
+        {
+          address: SELF, unread: 0, unread_trusted: 0, received: 0, sent: 0, recipients_24h: 0, daily_send_limit: null,
+          access_emails: [SELF, "you@gmail.example", "@corp.example", "corp.example"], allowed_recipients: [],
+        },
+      ],
+    },
+    async ({ w, go }) => {
+      const r = await go(["status"], { env: { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok" } });
+      assert.equal(r.code, 0, r.err);
+      assert.match(r.out, /your user: you@gmail\.example\n/);
+      assert.match(r.out, /trusted domains: @corp\.example/);
+    },
+  );
+});
+
 test("devices marks read-scoped devices as [read-only]", async () => {
   await withAuthWorker(
     {

@@ -92,6 +92,15 @@ describe("MCP endpoint (/mcp)", () => {
     expect(batch).toEqual([{ jsonrpc: "2.0", id: "b1", result: {} }]);
   });
 
+  it("email_status names the user's own addresses, leaving out the agent's own and @domains", async () => {
+    const { env: e } = makeEnv({ ACCESS_EMAILS: `${SELF_ADDR}, you@mail.example, @trusted.example` });
+    const text = (await mcpCall(e, "email_status")).content[0].text;
+    expect(text).toContain('Your user:  you@mail.example (their own addresses: "email me" goes here)');
+    expect(text).toContain("Trusted:    @trusted.example (domains)");
+    const { env: none } = makeEnv({ ACCESS_EMAILS: "@trusted.example" });
+    expect((await mcpCall(none, "email_status")).content[0].text).toContain("Your user:  (unknown: ask the user for their address)");
+  });
+
   it("email_status, email_list, email_read wrap untrusted mail and neutralize forged tags", async () => {
     await deliver(
       env,
@@ -107,6 +116,8 @@ describe("MCP endpoint (/mcp)", () => {
     expect(st.isError).toBeUndefined();
     expect(st.content[0].text).toContain(SELF_ADDR);
     expect(st.content[0].text).toContain("1 unread");
+    expect(st.content[0].text).toMatch(/Your user:\s+boss@example\.org \(/);
+    expect(st.content[0].text).toContain("Trusted:    @trusted.example");
 
     const listed = await mcpCall(env, "email_list", { unread: true });
     expect(listed.content[0].text).toContain(msg.id);
