@@ -19,20 +19,13 @@
 <style>
 :root {
   color-scheme: dark;
-  --bg: #0b0c0e;
-  --surface: #121418;
-  --elev: #191c22;
-  --fg: #ededef;
-  --fg2: #9aa0ac;
-  --fg3: #7c8290;
-  --line: rgba(255, 255, 255, 0.08);
-  --line2: rgba(255, 255, 255, 0.15);
-  --hover: rgba(255, 255, 255, 0.05);
-  --accent: #f4f4f5;
-  --accent-fg: #09090b;
-  --ok: #4ade80;
-  --bad: #f87171;
-  --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+  --bg: #0f1012;
+  --fg: #ececec;
+  --fg2: #9ea3ab;
+  --line: #26282c;
+  --code: #17191c;
+  --cmd: #8ab4ff;
+  --ok: #6fd29a;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
 }
@@ -43,427 +36,302 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 15px/1.6 var(--sans);
+  font: 17px/1.65 var(--sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-a { color: inherit; text-decoration: none; }
-button { font: inherit; color: inherit; cursor: pointer; }
-code, pre { font-family: var(--mono); }
+a { color: inherit; text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
 
-.wrap {
-  max-width: 1040px;
+.col {
+  max-width: 700px;
   margin: 0 auto;
-  padding: 0 22px;
+  padding: 40px 20px 48px;
 }
 
 /* Header */
-header { border-bottom: 1px solid var(--line); }
-.nav {
-  height: 56px;
+header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-bottom: 64px;
 }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-weight: 600;
-  font-size: 14.5px;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
+  font-size: 16px;
+  text-decoration: none;
 }
 .brand svg { width: 22px; height: 22px; display: block; }
-.nav-r {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  font-size: 13.5px;
-  color: var(--fg2);
-}
-.nav-r a { display: inline-flex; align-items: center; gap: 6px; }
-.nav-r a:hover { color: var(--fg); }
+header nav { display: flex; gap: 20px; font-size: 15px; color: var(--fg2); }
+header nav a { text-decoration: none; }
+header nav a:hover { color: var(--fg); }
 
+/* Hero */
+h1 {
+  margin: 0 0 16px;
+  font-size: clamp(32px, 5.4vw, 44px);
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.lead { margin: 0 0 28px; font-size: 19px; color: var(--fg2); }
+.cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-bottom: 44px;
+}
 .btn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 9px 15px;
+  min-height: 44px;
+  padding: 0 18px;
   border-radius: 8px;
-  border: 1px solid var(--line2);
-  background: transparent;
-  color: var(--fg);
-  font-size: 13.5px;
-  font-weight: 500;
-  transition: background 120ms ease, filter 120ms ease, transform 90ms ease;
-  white-space: nowrap;
-}
-.btn:hover { background: var(--hover); }
-.btn:active { transform: scale(0.985); }
-.btn.primary {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-color: transparent;
+  background: var(--fg);
+  color: var(--bg);
   font-weight: 600;
+  font-size: 15px;
+  text-decoration: none;
 }
-.btn.primary:hover { filter: brightness(1.06); background: var(--accent); }
+.btn:hover { opacity: 0.9; }
+.cta .lnk { font-size: 15px; }
 
-/* Hero */
-.hero {
-  padding: 60px 0 36px;
-  display: grid;
-  gap: 28px;
-}
-h1 {
-  margin: 0 0 14px;
-  font-size: clamp(30px, 5vw, 46px);
-  line-height: 1.08;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-  text-wrap: balance;
-}
-.lead {
-  margin: 0 0 8px;
-  max-width: 600px;
-  font-size: 16px;
-  color: var(--fg2);
-  line-height: 1.55;
-}
-.sub {
-  margin: 0 0 22px;
-  font-size: 12.5px;
-  color: var(--fg3);
-}
-.actions { display: flex; flex-wrap: wrap; gap: 10px; }
-
-/* Transcript */
-.term {
-  border: 1px solid var(--line2);
-  border-radius: 12px;
-  background: #08090b;
-  overflow: hidden;
-  box-shadow: var(--shadow);
-  --t-line: rgba(255, 255, 255, 0.08);
-}
-.term .bar { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--t-line); }
-.term .bar i { width: 9px; height: 9px; border-radius: 50%; background: #2a2d33; }
-.term pre {
+/* Code */
+pre, code { font-family: var(--mono); }
+pre {
   margin: 0;
-  padding: 16px 18px;
-  font: 12.5px/1.65 var(--mono);
-  color: #9aa0ac;
-  white-space: pre;
+  padding: 18px 20px;
+  background: var(--code);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--fg2);
   overflow-x: auto;
 }
-.term .ln { display: block; }
-.term.anim .ln { opacity: 0; transform: translateY(4px); transition: opacity .35s, transform .35s; }
-.term.anim.go .ln { opacity: 1; transform: none; }
-.term .who { color: #7c8290; }
-.term .you { color: #ededef; }
-.term .cmd { color: #93c5fd; }
-.term .ok { color: #4ade80; }
-.term .rule { color: #3f434b; }
-
-/* Sections */
-.block { padding: 26px 0; scroll-margin-top: 16px; }
-.label {
-  font: 500 12px var(--mono);
-  color: var(--fg3);
-  margin: 0 0 12px;
-}
-.body { margin: 0 0 10px; font-size: 14px; color: var(--fg2); }
-.note { margin: 12px 0 0; font-size: 13px; color: var(--fg3); }
-.note a { text-decoration: underline; text-underline-offset: 2px; }
-.note a:hover { color: var(--fg); }
-code.c, .dt code, .gl code, td code {
-  font-size: 12px;
-  background: var(--elev);
-  color: var(--fg);
-  padding: 1px 5px;
+pre .you { color: var(--fg); }
+pre .cmd { color: var(--cmd); }
+pre .ok { color: var(--ok); }
+pre .rule { opacity: 0.55; }
+code {
+  font-size: 0.85em;
+  background: var(--code);
+  padding: 2px 5px;
   border-radius: 4px;
   overflow-wrap: anywhere;
 }
 
-.grid2, .grid3 { display: grid; gap: 12px; }
-.grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.card {
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface);
-  padding: 16px;
+/* Sections */
+h2 {
+  margin: 64px 0 14px;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  scroll-margin-top: 24px;
 }
-.card svg { width: 20px; height: 20px; color: var(--fg2); margin-bottom: 8px; display: block; }
-.card h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
-.card p { margin: 0; font-size: 13.5px; color: var(--fg2); }
-.card p strong { color: var(--fg); font-weight: 600; }
-.card p.how { margin-top: 10px; }
-.badge {
-  display: inline-block;
-  font: 500 11px var(--mono);
-  color: var(--ok);
-  border: 1px solid var(--ok);
-  border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
-  border-radius: 999px;
-  padding: 1px 7px;
-  margin-left: 6px;
-  vertical-align: 2px;
-}
-.strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  padding: 12px 16px;
-  border: 1px dashed var(--line2);
-  border-radius: 12px;
-  font-size: 13.5px;
-  color: var(--fg3);
-}
-.strip b { color: var(--bad); font-weight: 600; }
+p { margin: 0 0 14px; }
+ul, ol { margin: 0 0 14px; padding-left: 22px; }
+li { margin: 8px 0; }
+.note { font-size: 15px; color: var(--fg2); }
 
-.prompt-bar {
+.prompt {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 13px;
-  border: 1px solid var(--line);
-  background: var(--surface);
+  padding: 14px 16px;
+  background: var(--code);
   border-radius: 10px;
+  font: 14px/1.5 var(--mono);
 }
-.prompt-text {
-  font: 12.5px/1.45 var(--mono);
-  color: var(--fg2);
-  overflow-wrap: anywhere;
-}
+.prompt span { overflow-wrap: anywhere; }
 .copy-btn {
   flex: none;
-  padding: 5px 10px;
-  min-height: 32px;
+  min-height: 36px;
+  padding: 0 12px;
   border-radius: 6px;
-  border: 1px solid var(--line2);
-  background: var(--elev);
-  color: var(--fg);
-  font-size: 12px;
-  font-weight: 500;
-}
-.copy-btn:hover { background: var(--hover); }
-
-.dt {
-  margin-top: 12px;
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px 14px;
-  background: var(--surface);
-  font-size: 14px;
-  color: var(--fg2);
+  background: var(--bg);
+  color: var(--fg);
+  font: 500 13px var(--sans);
+  cursor: pointer;
 }
-.dt summary { cursor: pointer; color: var(--fg); min-height: 28px; }
-.dt ol { margin: 10px 0; padding-left: 20px; }
-.dt li { margin: 4px 0; }
-.dt strong { color: var(--fg); font-weight: 500; }
-.dt p { margin: 6px 0 0; }
-.dt a, .gl a { text-decoration: underline; text-underline-offset: 2px; }
+.copy-btn:hover { border-color: var(--fg2); }
+
+details { margin-top: 14px; }
+summary { cursor: pointer; color: var(--fg2); min-height: 32px; }
+summary:hover { color: var(--fg); }
+details ol { margin-top: 8px; }
+
+.table-wrap { overflow-x: auto; margin-bottom: 14px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 16px 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+th { font-weight: 500; font-size: 14px; color: var(--fg2); }
 
 .shot {
-  margin-top: 16px;
-  border: 1px solid var(--line2);
-  border-radius: 12px;
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   overflow: hidden;
-  background: #0c0d10;
-  box-shadow: var(--shadow);
 }
 .shot img { display: block; width: 100%; height: auto; }
 
-.table-wrap { overflow-x: auto; }
-table {
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  font-size: 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--surface);
-}
-th, td { text-align: left; padding: 11px 14px; border-top: 1px solid var(--line); vertical-align: top; }
-thead th { border-top: 0; color: var(--fg3); font-weight: 500; font-size: 12.5px; }
-td { color: var(--fg2); }
-td:first-child { color: var(--fg); }
-td strong { color: var(--fg); font-weight: 500; }
-.yes { color: var(--ok); }
-
-.gl { margin: 0; padding-left: 18px; font-size: 14px; color: var(--fg2); }
-.gl li { margin: 7px 0; }
-.gl strong { color: var(--fg); font-weight: 500; }
-
-/* Footer */
 footer {
-  margin-top: 28px;
+  margin-top: 72px;
+  padding-top: 20px;
   border-top: 1px solid var(--line);
-  padding: 22px 0 32px;
-  font-size: 13px;
-  color: var(--fg3);
+  font-size: 14px;
+  color: var(--fg2);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 20px;
 }
-.foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-.foot-links { display: flex; gap: 16px; }
-.foot-links a { display: inline-flex; align-items: center; gap: 5px; }
-.foot-links a:hover { color: var(--fg); }
+footer nav { display: flex; gap: 16px; }
+footer a { text-decoration: none; }
+footer a:hover { color: var(--fg); }
 
-@media (max-width: 700px) {
-  .grid2, .grid3 { grid-template-columns: minmax(0, 1fr); }
-}
 @media (max-width: 560px) {
-  .hero { padding: 40px 0 28px; }
-  .nav-r .nav-hide { display: none; }
-  .term pre { font-size: 11.5px; }
-  .prompt-bar { flex-direction: column; align-items: stretch; }
+  .col { padding-top: 28px; }
+  header { margin-bottom: 44px; }
+  pre { font-size: 11px; padding: 14px; }
+  .prompt { flex-direction: column; align-items: stretch; }
   .copy-btn { align-self: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .term.anim .ln { opacity: 1; transform: none; transition: none; }
 }
 </style>
 </head>
 <body>
+<div class="col">
 
 <header>
-  <div class="wrap nav">
-    <a class="brand" href="/">
-      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-        <circle cx="16" cy="4" r="1.75" fill="currentColor"/>
-        <path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-        <rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/>
-        <path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-        <circle cx="12.5" cy="13" r="1.15" fill="currentColor"/>
-        <circle cx="19.5" cy="13" r="1.15" fill="currentColor"/>
-      </svg>
-      <span>clanker-mail</span>
-    </a>
-
-    <div class="nav-r">
-      <a class="nav-hide" href="#setup">Set it up</a>
-      <a class="nav-hide" href="#interfaces">Interfaces</a>
-      <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
-        <span>GitHub</span>
-      </a>
-    </div>
-  </div>
+  <a class="brand" href="/">
+    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <circle cx="16" cy="4" r="1.75" fill="currentColor"/>
+      <path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/>
+      <path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="12.5" cy="13" r="1.15" fill="currentColor"/>
+      <circle cx="19.5" cy="13" r="1.15" fill="currentColor"/>
+    </svg>
+    <span>clanker-mail</span>
+  </a>
+  <nav aria-label="Primary"><a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">GitHub</a></nav>
 </header>
 
-<main class="wrap">
-  <section class="hero">
-    <div>
-      <h1>Your agent's own email,<br>so it doesn't need yours.</h1>
-      <p class="lead">Let it do tasks that need an email address, without giving it access to your real inbox.</p>
-      <p class="sub">One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments</p>
-      <div class="actions">
-        <a class="btn primary" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
-          View on GitHub
-        </a>
-        <a class="btn" href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a>
-      </div>
-    </div>
-    <div class="term" id="term" role="img" aria-label="Example: an agent signs up for a secondhand marketplace with its own address, verifies by email, saves searches, and the next morning emails you the one alert that fits."><div class="bar" aria-hidden="true"><i></i><i></i><i></i></div><pre><span class="ln"><span class="who">you   › </span><span class="you">My agents are maxing out the CPU. Make an account on finn.no (a secondhand</span></span><span class="ln"><span class="you">        marketplace) and save searches for an upgrade in my price range.</span></span><span class="ln"> </span><span class="ln"><span class="who">agent › </span>Signing up as claude+finn@agent.yourdomain.com …</span><span class="ln"><span class="cmd">        $ clanker-mail wait --to claude+finn@agent.yourdomain.com --links</span></span><span class="ln"><span class="ok">        ✓ FINN · "Verify your email address"</span>  [1] https://www.finn.no/…</span><span class="ln">        Verified. Saved searches, with email alerts on:</span><span class="ln">          • Ryzen 9 7950X under 4 000 kr</span><span class="ln">          • Ryzen 7 7700X under 2 500 kr</span><span class="ln">          • AM5 motherboard under 2 000 kr</span><span class="ln"> </span><span class="ln rule">── next morning, a scheduled agent ──────────────────────────────────</span><span class="ln"> </span><span class="ln"><span class="who">agent › </span><span class="cmd">$ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com</span></span><span class="ln">        4 new alerts. One fits: Ryzen 9 7950X + AM5 board, 5 200 kr for both.</span><span class="ln"><span class="ok">        Sent it to your email:</span> https://www.finn.no/recommerce/forsale/item/…</span></pre></div>
-  </section>
+<main>
+  <h1>Your agent's own email, so it doesn't need yours.</h1>
+  <p class="lead">Let it do tasks that need an email address, without giving it access to your real inbox.</p>
+  <div class="cta">
+    <a class="btn" href="#setup">Set it up</a>
+    <a class="lnk" href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a>
+  </div>
 
-  <section class="block">
-    <h2 class="label">Example use cases</h2>
-    <div class="grid2">
-      <div class="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><p><strong>Tasks that need an email address</strong> when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).</p></div>
-      <div class="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/></svg><p><strong>Testing your own app's email flows</strong>: sign-up, password reset and magic links, end to end.</p></div>
-      <div class="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg><p><strong>Public-facing addresses</strong>, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.</p></div>
-      <div class="card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12l4-3h12a2 2 0 0 0 2-2"/></svg><p><strong>Emails to yourself</strong>: a daily summary, a finished report or a link it found, with files attached when you need them.</p></div>
-    </div>
-  </section>
+<pre tabindex="0" role="img" aria-label="Example: an agent signs up for a secondhand marketplace with its own address, verifies by email, saves searches, and the next morning emails you the one alert that fits."><span class="you">you   › My agents are maxing out the CPU. Make an account on finn.no (a secondhand
+        marketplace) and save searches for an upgrade in my price range.</span>
 
-  <section class="block" style="padding-top:0">
-    <h2 class="label">Don't use it for</h2>
-    <div class="strip"><span><b>Anything sensitive or critical.</b> Use your real email for those.</span><span><b>Spam</b>, or any mail people wouldn't want from an agent.</span></div>
-  </section>
+agent › Signing up as claude+finn@agent.yourdomain.com …
+<span class="cmd">        $ clanker-mail wait --to claude+finn@agent.yourdomain.com --links</span>
+<span class="ok">        ✓ FINN · "Verify your email address"</span>  [1] https://www.finn.no/…
+        Verified. Saved searches, with email alerts on:
+          • Ryzen 9 7950X under 4 000 kr
+          • Ryzen 7 7700X under 2 500 kr
+          • AM5 motherboard under 2 000 kr
 
-  <section class="block" id="setup">
-    <h2 class="label">Set it up</h2>
-    <p class="body">Paste this into Claude Code, Codex, or any coding agent:</p>
-    <div class="prompt-bar">
-      <div class="prompt-text" id="agent-prompt-text">Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox</div>
-      <button class="copy-btn" type="button" id="copy-prompt" aria-describedby="agent-prompt-text">Copy</button>
-    </div>
-    <details class="dt"><summary>Or do it by hand (about 5 minutes)</summary>
-      <ol>
-        <li><strong>Deploy</strong> with the <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a> button. Set <code>AGENT_EMAIL</code> and <code>ACCESS_EMAILS</code>.</li>
-        <li><strong>Turn on email</strong>: your Worker's setup page links to Email Sending and Routing.</li>
-        <li><strong>Install</strong>: <code>curl -fsSL https://&lt;your-worker&gt;/install | sh</code> and <code>clanker-mail setup-check</code>.</li>
-      </ol>
-      <p>Every step in detail is in the <a href="https://github.com/kobbe-dev/clanker-mail#reference" target="_blank" rel="noopener">README</a>.</p>
-    </details>
-  </section>
+<span class="rule">── next morning, a scheduled agent ──────────────────────────────────</span>
 
-  <section class="block" id="interfaces">
-    <h2 class="label">Pick your interface</h2>
-    <div class="grid3">
-      <div class="card"><h3>CLI + skill<span class="badge">recommended</span></h3><p>Any agent that can run commands on its own machine.</p><p class="how"><code class="c">clanker-mail inbox | read | wait | send | reply</code></p></div>
-      <div class="card"><h3>MCP</h3><p>Agents without their own machine, or stateless environments.</p><p class="how"><code class="c">https://&lt;your-worker&gt;/mcp</code></p></div>
-      <div class="card"><h3>Web inbox</h3><p>You.</p><p class="how"><code class="c">/ui</code> on your Worker, or <code class="c">clanker-mail ui</code></p></div>
-    </div>
-    <div class="shot"><img src="/ui-dark.png" alt="clanker-mail web inbox showing trusted mail, untrusted verification codes, and reply composer" width="1280" height="780" loading="lazy"></div>
-  </section>
+agent › <span class="cmd">$ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com</span>
+        4 new alerts. One fits: Ryzen 9 7950X + AM5 board, 5 200 kr for both.
+        <span class="ok">Sent it to your email:</span> https://www.finn.no/recommerce/forsale/item/…</pre>
 
-  <section class="block">
-    <h2 class="label">What it costs</h2>
-    <p class="body">You need a domain on Cloudflare. Most people pay nothing:</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th></th><th>Free plan</th><th>Workers Paid ($5/mo)</th></tr></thead>
-      <tbody>
-        <tr><td><strong>Receiving mail</strong> (Email Routing, Worker, Durable Object)</td><td class="yes">✓</td><td class="yes">✓</td></tr>
-        <tr><td><strong>Sending to your own verified addresses</strong></td><td class="yes">✓</td><td class="yes">✓</td></tr>
-        <tr><td><strong>Sending to anyone else</strong></td><td>—</td><td>3,000 emails/mo included, then $0.35 per 1,000</td></tr>
-        <tr><td><strong>R2 storage</strong> (message bodies, attachments)</td><td>10 GB free</td><td>10 GB free</td></tr>
-      </tbody>
-    </table></div>
-    <p class="note">Cloudflare asks for a payment method before it turns on R2, even within the free tier. Email Sending is in beta, so check <a href="https://developers.cloudflare.com/email-service/platform/pricing/" target="_blank" rel="noopener">Cloudflare's pricing</a> for changes.</p>
-  </section>
+  <h2>Example use cases</h2>
+  <ul>
+    <li><strong>Tasks that need an email address</strong> when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).</li>
+    <li><strong>Testing your own app's email flows</strong>: sign-up, password reset and magic links, end to end.</li>
+    <li><strong>Public-facing addresses</strong>, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.</li>
+    <li><strong>Emails to yourself</strong>: a daily summary, a finished report or a link it found, with files attached when you need them.</li>
+  </ul>
 
-  <section class="block">
-    <h2 class="label">Built-in guardrails</h2>
-    <ul class="gl">
-      <li><strong><code>+tags</code> keep agents apart.</strong> Give each agent or site its own address, like <code>claude+finn@…</code>, and filter with <code>--to</code>, so parallel agents only wait for their own mail.</li>
-      <li><strong>Strangers can't give orders.</strong> Mail from outside <code>ACCESS_EMAILS</code>, or failing DMARC, is flagged untrusted and fenced in random tags.</li>
-      <li><strong>You approve every login</strong> by email from your own address.</li>
-      <li><strong>You decide who it can email</strong>: an allow-list of recipients, a daily cap, or <code>ALLOWED_RECIPIENTS=none</code> for receive-only.</li>
-      <li><strong>You decide what it can attach</strong>: allow or block file types with <code>ALLOWED_ATTACHMENT_EXT</code> and <code>BLOCKED_ATTACHMENT_EXT</code>, or set <code>ALLOWED_ATTACHMENT_EXT=none</code> to block attachments.</li>
-    </ul>
-    <p class="note">Recipient, send and attachment limits are optional Worker settings, listed in the <a href="https://github.com/kobbe-dev/clanker-mail#reference" target="_blank" rel="noopener">README</a>.</p>
-  </section>
+  <h2>Don't use it for</h2>
+  <ul>
+    <li><strong>Anything sensitive or critical.</strong> Use your real email for those.</li>
+    <li><strong>Spam</strong>, or any mail people wouldn't want from an agent.</li>
+  </ul>
+
+  <h2 id="setup">Set it up</h2>
+  <p>Paste this into Claude Code, Codex, or any coding agent:</p>
+  <div class="prompt">
+    <span id="agent-prompt-text">Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox</span>
+    <button class="copy-btn" type="button" id="copy-prompt" aria-describedby="agent-prompt-text">Copy</button>
+  </div>
+  <details>
+    <summary>Or do it by hand (about 5 minutes)</summary>
+    <ol>
+      <li><strong>Deploy</strong> with the <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a> button. Set <code>AGENT_EMAIL</code> and <code>ACCESS_EMAILS</code>.</li>
+      <li><strong>Turn on email</strong>: your Worker's setup page links to Email Sending and Routing.</li>
+      <li><strong>Install</strong>: <code>curl -fsSL https://&lt;your-worker&gt;/install | sh</code> and <code>clanker-mail setup-check</code>.</li>
+    </ol>
+    <p>Every step in detail is in the <a href="https://github.com/kobbe-dev/clanker-mail#reference" target="_blank" rel="noopener">README</a>.</p>
+  </details>
+
+  <h2 id="interfaces">Pick your interface</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Best for</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td><strong>CLI + skill</strong> (recommended)</td><td>Any agent that can run commands on its own machine</td><td><code>clanker-mail inbox | read | wait | send | reply</code></td></tr>
+      <tr><td><strong>MCP</strong></td><td>Agents without their own machine, or stateless environments</td><td><code>https://&lt;your-worker&gt;/mcp</code></td></tr>
+      <tr><td><strong>Web inbox</strong></td><td>You</td><td><code>/ui</code> on your Worker, or <code>clanker-mail ui</code></td></tr>
+    </tbody>
+  </table></div>
+  <div class="shot"><img src="/ui-dark.png" alt="clanker-mail web inbox showing trusted mail, untrusted verification codes, and reply composer" width="1280" height="780" loading="lazy"></div>
+
+  <h2>What it costs</h2>
+  <p>You need a domain on Cloudflare. Most people pay nothing:</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>Free plan</th><th>Workers Paid ($5/mo)</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Receiving mail</strong> (Email Routing, Worker, Durable Object)</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td><strong>Sending to your own verified addresses</strong></td><td>Yes</td><td>Yes</td></tr>
+      <tr><td><strong>Sending to anyone else</strong></td><td>—</td><td>3,000 emails/mo included, then $0.35 per 1,000</td></tr>
+      <tr><td><strong>R2 storage</strong> (message bodies, attachments)</td><td>10 GB free</td><td>10 GB free</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Cloudflare asks for a payment method before it turns on R2, even within the free tier. Email Sending is in beta, so check <a href="https://developers.cloudflare.com/email-service/platform/pricing/" target="_blank" rel="noopener">Cloudflare's pricing</a> for changes.</p>
+
+  <h2>Built-in guardrails</h2>
+  <ul>
+    <li><strong><code>+tags</code> keep agents apart.</strong> Give each agent or site its own address, like <code>claude+finn@…</code>, and filter with <code>--to</code>, so parallel agents only wait for their own mail.</li>
+    <li><strong>Strangers can't give orders.</strong> Mail from outside <code>ACCESS_EMAILS</code>, or failing DMARC, is flagged untrusted and fenced in random tags.</li>
+    <li><strong>You approve every login</strong> by email from your own address.</li>
+    <li><strong>You decide who it can email</strong>: an allow-list of recipients, a daily cap, or <code>ALLOWED_RECIPIENTS=none</code> for receive-only.</li>
+    <li><strong>You decide what it can attach</strong>: allow or block file types with <code>ALLOWED_ATTACHMENT_EXT</code> and <code>BLOCKED_ATTACHMENT_EXT</code>, or set <code>ALLOWED_ATTACHMENT_EXT=none</code> to block attachments.</li>
+  </ul>
+  <p class="note">Recipient, send and attachment limits are optional Worker settings, listed in the <a href="https://github.com/kobbe-dev/clanker-mail#reference" target="_blank" rel="noopener">README</a>.</p>
 </main>
 
 <footer>
-  <div class="wrap foot">
-    <span>clanker-mail · MIT License</span>
-    <div class="foot-links">
-      <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy</a>
-      <a href="/llms.txt">llms.txt</a>
-    </div>
-  </div>
+  <span>One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments · MIT License</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">GitHub</a>
+    <a href="/llms.txt">llms.txt</a>
+  </nav>
 </footer>
+
+</div>
 
 <script>
 (function () {
-  const term = document.getElementById("term");
-  if (term && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    term.querySelectorAll(".ln").forEach(function (l, i) { l.style.transitionDelay = (i * 0.1) + "s"; });
-    term.classList.add("anim");
-    requestAnimationFrame(function () { requestAnimationFrame(function () { term.classList.add("go"); }); });
-  }
-
   const copyBtn = document.getElementById("copy-prompt");
   let resetTimer = null;
   function showCopied() {
