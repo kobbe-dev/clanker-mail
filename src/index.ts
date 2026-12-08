@@ -1,6 +1,6 @@
 import PostalMime, { addressParser, type Address, type Email } from "postal-mime";
 import pkg from "../package.json";
-import { CLI, DASHBOARD, SKILL, UI_HTML, bundleVersions, installScript, setupPage, uiScriptCspHash } from "./dist";
+import { CLI, DASHBOARD, OG_PNG, SKILL, UI_HTML, bundleVersions, installScript, setupPage, uiScriptCspHash } from "./dist";
 import { Db, MAX_WAIT_MS, type Mailbox } from "./mailbox";
 import {
   ALLOWED_WEBHOOK_EVENTS,
@@ -2734,6 +2734,15 @@ async function handlePublic(req: Request, env: Env, ctx?: ExecutionContext): Pro
       return text(SKILL, "text/markdown", { "x-clanker-mail-skill": v.skill });
     case "/health":
       return text("ok\n", "text/plain");
+    case "/og.png":
+      return new Response(req.method === "HEAD" ? null : OG_PNG, {
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(OG_PNG.byteLength),
+          "cache-control": "public, max-age=86400",
+          "x-content-type-options": "nosniff",
+        },
+      });
     case "/auth/info": {
       if (!hostedUiEnabled(env)) return json({ error: "not found" }, 404);
       return applyAuthHeaders(

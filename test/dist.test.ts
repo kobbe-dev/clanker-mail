@@ -28,6 +28,23 @@ describe("bundled CLI, skill and installer", () => {
     expect(skill.headers.get("x-clanker-mail-skill")).toBe(await shortHash(SKILL));
   });
 
+  it("serves /og.png without auth and links it in the setup page OG tags", async () => {
+    const res = await api(env, "GET", "/og.png", undefined, null);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/png");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(res.headers.get("content-length")).toBe(String(bytes.byteLength));
+    // PNG magic header: 89 50 4E 47 0D 0A 1A 0A
+    expect(Array.from(bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const head = await api(env, "HEAD", "/og.png", undefined, null);
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe(String(bytes.byteLength));
+    expect((await head.arrayBuffer()).byteLength).toBe(0);
+    const html = await (await api(env, "GET", "/", undefined, null)).text();
+    expect(html).toContain('<meta property="og:image" content="https://worker.example/og.png">');
+    expect(html).toContain('<meta name="twitter:image" content="https://worker.example/og.png">');
+  });
+
   it("serves an installer with this Worker's URL filled in", async () => {
     const res = await api(env, "GET", "/install", undefined, null);
     const sh = await res.text();

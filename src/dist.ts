@@ -4,11 +4,12 @@ import CLI_SRC from "../cli/clanker-mail";
 import UI_HTML from "../cli/ui.html";
 import SKILL from "../skill/clanker-mail/SKILL.md";
 import INSTALL from "../install.sh";
+import OG_PNG from "../docs/og.png";
 import SETUP_HTML from "./setup.html";
 
 // Inline cli/ui.html so the installed ~/.local/bin/clanker-mail stays a single self-contained file.
 export const CLI = CLI_SRC.replace('"__CLANKER_MAIL_UI_HTML__"', () => JSON.stringify(UI_HTML));
-export { SKILL, UI_HTML };
+export { OG_PNG, SKILL, UI_HTML };
 
 /** First 12 hex chars of the SHA-256 of the text's UTF-8 bytes. The CLI hashes its own file the same way. */
 async function shortHash(text: string): Promise<string> {

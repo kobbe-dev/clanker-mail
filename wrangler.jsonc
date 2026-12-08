@@ -33,7 +33,10 @@
 
   // The Worker serves the CLI, the skill and the installer (GET /cli, /skill, /install), so every
   // machine's CLI updates itself to match the deployed Worker.
-  "rules": [{ "type": "Text", "globs": ["**/cli/clanker-mail", "**/*.html", "**/*.md", "**/*.sh"], "fallthrough": true }],
+  "rules": [
+    { "type": "Text", "globs": ["**/cli/clanker-mail", "**/*.html", "**/*.md", "**/*.sh"], "fallthrough": true },
+    { "type": "Data", "globs": ["**/*.png"], "fallthrough": true }
+  ],
 
   "send_email": [{ "name": "EMAIL" }],
 
