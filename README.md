@@ -9,52 +9,109 @@
   &nbsp;clanker-mail
 </h1>
 
-<p>
-  <strong>Give your AI agents their own email address and inbox on Cloudflare.</strong><br>
-  One self-contained Worker (SQLite Durable Object + R2) with a zero-dep CLI, agent skill, MCP server, and web UI.
-</p>
+**Your agent's own email, so it doesn't need yours.**<br>
+Let it do tasks that need an email address, without giving it access to your real inbox.<br>
+<sub>One self-contained Cloudflare Worker · Durable Object (SQLite) for the mailbox · R2 for message bodies and attachments</sub>
+
+<a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
 
 <p>
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
-</p>
-
-<p>
-  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
-  <a href="#cli--agent-skill">CLI &amp; Skill</a> &nbsp;·&nbsp;
-  <a href="#mcp-server">MCP</a> &nbsp;·&nbsp;
-  <a href="#web-ui">Web UI</a> &nbsp;·&nbsp;
-  <a href="#reference">API &amp; Settings</a> &nbsp;·&nbsp;
+  <a href="#set-it-up">Set it up</a> &nbsp;·&nbsp;
+  <a href="#pick-your-interface">Interfaces</a> &nbsp;·&nbsp;
+  <a href="#built-in-guardrails">Guardrails</a> &nbsp;·&nbsp;
+  <a href="#reference">Reference</a> &nbsp;·&nbsp;
   <a href="https://clankermail.com">clankermail.com</a>
 </p>
 
 </div>
 
-<br>
+```text
+you   › My agents are maxing out the CPU. Make an account on finn.no (a secondhand
+        marketplace) and save searches for an upgrade in my price range.
 
-![clanker-mail web UI in dark mode](docs/ui-dark.png)
+agent › Signing up as claude+finn@agent.yourdomain.com …
+        $ clanker-mail wait --to claude+finn@agent.yourdomain.com --links
+        ✓ FINN · "Verify your email address"  [1] https://www.finn.no/…
+        Verified. Saved searches, with email alerts on:
+          • Ryzen 9 7950X under 4 000 kr
+          • Ryzen 7 7700X under 2 500 kr
+          • AM5 motherboard under 2 000 kr
 
-<br>
+── next morning, a scheduled agent ──────────────────────────────────
 
-## Why clanker-mail
+agent › $ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com
+        4 new alerts. One fits: Ryzen 9 7950X + AM5 board, 5 200 kr for both.
+        Sent it to your email: https://www.finn.no/recommerce/forsale/item/…
+```
 
-| | |
-|---|---|
-| **`+tag` isolation** | Sign up as `claude+stripe@…` and run `clanker-mail wait --to claude+stripe@…` so parallel agents only catch their own codes. |
-| **Prompt-injection guardrails** | Untrusted mail (outside `ACCESS_EMAILS` or failing DMARC) is flagged as untrusted and wrapped in randomized `<untrusted-email-XXXX>` tags. |
-| **Every interface built in** | Zero-dependency Node CLI, Claude Code / Codex skill, Streamable HTTP &amp; stdio MCP server, and a hosted `/ui` or local web inbox. |
-| **Self-contained &amp; self-updating** | Single Cloudflare Worker with email-approved device logins (`clanker-mail devices`) and a CLI that auto-updates from your Worker. |
+## Example use cases
 
----
+- **Tasks that need an email address** when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).
+- **Testing your own app's email flows**: sign-up, password reset and magic links, end to end.
+- **Public-facing addresses**, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.
+- **Emails to yourself**: a daily summary, a finished report or a link it found, with files attached when you need them.
 
-## Quick Start
+## Don't use it for
 
-> **Requires:** a Cloudflare account with a domain on Cloudflare. Receiving and sending to verified addresses work on the Free plan; sending to arbitrary recipients requires the $5/mo Workers Paid plan.
+- **Anything sensitive or critical.** Use your real email for those.
+- **Spam**, or any mail people wouldn't want from an agent.
 
-**Fastest way — paste this into your AI agent to set it up together:**
+## Set it up
+
+Paste this into Claude Code, Codex, or any coding agent:
 
 ```text
 Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox
 ```
+
+<details><summary>Or do it by hand (about 5 minutes)</summary>
+
+1. **Deploy** with the button above. Set `AGENT_EMAIL` and `ACCESS_EMAILS`.
+2. **Turn on email**: your Worker's setup page links to Email Sending and Routing.
+3. **Install**: `curl -fsSL https://<your-worker>/install | sh` and `clanker-mail setup-check`.
+
+Every step in detail is under [Reference](#reference).
+</details>
+
+## Pick your interface
+
+| | Best for | How |
+|---|---|---|
+| **CLI + skill** (recommended) | Any agent that can run commands on its own machine | `clanker-mail inbox \| read \| wait \| send \| reply` |
+| **MCP** | Agents without their own machine, or stateless environments | `https://<your-worker>/mcp` |
+| **Web inbox** | You | `/ui` on your Worker, or `clanker-mail ui` |
+
+![clanker-mail web UI](docs/ui-dark.png)
+
+## What it costs
+
+You need a domain on Cloudflare. Most people pay nothing:
+
+| | Free plan | Workers Paid ($5/mo) |
+|---|---|---|
+| **Receiving mail** (Email Routing, Worker, Durable Object) | ✅ | ✅ |
+| **Sending to your own verified addresses** | ✅ | ✅ |
+| **Sending to anyone else** | — | 3,000 emails/mo included, then $0.35 per 1,000 |
+| **R2 storage** (message bodies, attachments) | 10 GB free | 10 GB free |
+
+Cloudflare asks for a payment method before it turns on R2, even within the free tier. Email Sending is in beta, so check [Cloudflare's pricing](https://developers.cloudflare.com/email-service/platform/pricing/) for changes.
+
+## Built-in guardrails
+
+- **`+tags` keep agents apart.** Give each agent or site its own address, like `claude+finn@…`, and filter with `--to`, so parallel agents only wait for their own mail.
+- **Strangers can't give orders.** Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged untrusted and fenced in random tags.
+- **You approve every login** by email from your own address.
+- **You decide who it can email**: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
+- **You decide what it can attach**: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.
+
+Recipient, send and attachment limits are optional Worker settings, listed under [Reference](#reference).
+
+## Reference
+
+<details>
+<summary><b>Manual setup in detail</b></summary>
+
+<br>
 
 ### 1. Deploy the Worker
 
@@ -92,9 +149,12 @@ Verify everything end-to-end:
 clanker-mail setup-check
 ```
 
----
+</details>
 
-## CLI &amp; Agent Skill
+<details>
+<summary><b>CLI commands</b></summary>
+
+<br>
 
 ```bash
 clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
@@ -106,9 +166,12 @@ clanker-mail drafts / clanker-mail draft new ...   # shared with the web UI
 clanker-mail devices                               # list or revoke logged-in machines
 ```
 
----
+</details>
 
-## MCP Server
+<details>
+<summary><b>MCP setup</b></summary>
+
+<br>
 
 Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` with the same `<untrusted-email-XXXX>` guardrails.
 
@@ -138,9 +201,12 @@ Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`
 }
 ```
 
----
+</details>
 
-## Web UI
+<details>
+<summary><b>Web inbox</b></summary>
+
+<br>
 
 Open `https://<your-worker>/ui` in any browser (sign in via email-code pairing, token, or Cloudflare Access SSO), or run `clanker-mail ui` locally on `http://127.0.0.1:4123`:
 
@@ -149,9 +215,7 @@ Open `https://<your-worker>/ui` in any browser (sign in via email-code pairing, 
 - **Safe HTML rendering** — sandboxed iframes with remote resources blocked
 - **Customizable** — `clanker-mail ui --eject` exports a single-file `index.html` + `API.md`
 
----
-
-## Reference
+</details>
 
 <details>
 <summary><b>Optional Worker settings</b> (none required — sensible defaults built in)</summary>
