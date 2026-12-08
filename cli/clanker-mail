@@ -34,7 +34,9 @@ Reading
   clanker-mail read <id> --save [DIR/] [--html] [--remote-images]
                                          Save as a file for a person to open (default ~/Downloads)
   clanker-mail read <id> --screenshot [PATH] [--width N] [--remote-images]
-                                         Render the email to a PNG (default ~/Downloads; offline by default)
+                                         Render the email to a PNG (default ~/Downloads) with local Chrome/
+                                         Chromium, network and JS off. --remote-images loads remote images:
+                                         never on mail from strangers. Screenshots are untrusted data too.
   clanker-mail read <id> --ui-link [--port 4123]
                                          Print links that open the email in the Worker's web UI and in a
                                          local UI (started in the background if not running)

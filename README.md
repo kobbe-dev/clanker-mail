@@ -159,15 +159,14 @@ clanker-mail setup-check
 <br>
 
 ```bash
-clanker-mail inbox [--unread]                      # list inbox (● unread, ! untrusted)
-clanker-mail read <id> [--links] [--screenshot]    # read text, extract links, or render PNG
-clanker-mail read <id> --ui-link                   # links that open it in the web UI
+clanker-mail inbox                                 # what still needs attention
+clanker-mail read <id> [--ui-link]                 # read it, or get links that open it in the web UI
 clanker-mail wait --to claude+github@… --links     # block until a matching email lands
-clanker-mail send --to a@b.com --subject "Hi" --body "Hello"
 clanker-mail reply <id> --body "Sounds good"
-clanker-mail drafts / clanker-mail draft new ...   # shared with the web UI
-clanker-mail devices                               # list or revoke logged-in machines
+clanker-mail addresses                             # which address you gave which site
 ```
+
+Run `clanker-mail --help` for the rest: drafts, attachments, search, screenshots, devices.
 
 </details>
 
