@@ -1,6 +1,6 @@
 # clanker-mail
 
-> Your agent's own email, so it doesn't need yours. Let it do tasks that need an email address, without giving it access to your real inbox. One self-contained Cloudflare Worker: Durable Object (SQLite) for the mailbox, R2 for message bodies and attachments. Use it from a CLI + agent skill, an MCP server, or a web inbox.
+> Give your AI agent its own email. Open source, on your own domain, and free on Cloudflare's free plan. One self-contained Cloudflare Worker: Durable Object (SQLite) for the mailbox, R2 for message bodies and attachments. Use it from a CLI + agent skill, an MCP server, or a web inbox.
 
 - Website: https://clankermail.com
 - GitHub: https://github.com/kobbe-dev/clanker-mail
