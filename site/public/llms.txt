@@ -74,7 +74,7 @@ clanker-mail setup-check
 
 ## Built-in guardrails
 
-- `+tags` keep agents apart. Give each agent or site its own address, like `claude+finn@…`, and filter with `--to`, so parallel agents only wait for their own mail.
+- `+tags` keep agents apart. Give each agent or site its own address, like `claude+ebay@…`, and filter with `--to`, so parallel agents only wait for their own mail.
 - Strangers can't give orders. Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged `[untrusted]` and fenced in randomized `<untrusted-email-XXXX>` tags.
 - You approve every login by email from your own address.
 - You decide who it can email: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
