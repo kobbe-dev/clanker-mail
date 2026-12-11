@@ -353,6 +353,26 @@ footer a:hover { color: var(--fg); }
 .session .notif b { display: block; font-weight: 600; }
 .session .notif span { color: var(--fg2); }
 
+/* Wide screens: headline beside the chat */
+@media (min-width: 1000px) {
+  .col { max-width: 1160px; }
+  main > :not(.hero), footer { max-width: 660px; margin-left: auto; margin-right: auto; }
+  header { margin-bottom: 56px; }
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    grid-template-areas: "text chat";
+    gap: clamp(40px, 5vw, 64px);
+    align-items: start;
+    margin-bottom: 88px;
+  }
+  .hero .session { grid-area: chat; margin: 0; }
+  .hero-text { grid-area: text; }
+  .session.anim + .hero-text { align-self: center; }
+  .hero h1 { font-size: clamp(42px, 4.1vw, 52px); }
+  .hero .fine { margin-bottom: 0; }
+  .session.anim .log { height: 500px; }
+}
 @media (max-width: 560px) {
   .col { padding-top: 28px; }
   header { margin-bottom: 44px; }
@@ -393,6 +413,7 @@ footer a:hover { color: var(--fg); }
 </header>
 
 <main>
+  <div class="hero">
   <figure class="session" aria-label="Example agent session">
     <div class="log">
       <p class="me" data-s>My agents are maxing out the CPU. Make an account on eBay and find me a used upgrade, under $500.</p>
@@ -453,13 +474,16 @@ footer a:hover { color: var(--fg); }
     </div>
   </figure>
 
-  <h1>Give your AI agent its own email.</h1>
+  <div class="hero-text">
+  <h1>Give your AI agent its own email</h1>
   <p class="lead">Open source, on your own domain, and free on Cloudflare's free plan. Works with any agent through the CLI, MCP or skill.</p>
   <div class="cta">
     <a class="btn" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>View on GitHub</span></a>
     <a class="lnk" href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a>
   </div>
   <p class="fine">Open source under the <a class="oss" href="https://github.com/kobbe-dev/clanker-mail/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>. Runs on your own Cloudflare account.</p>
+  </div>
+  </div>
 
   <h2>Example use cases</h2>
   <ul>
