@@ -311,3 +311,23 @@ Operators can alternatively set `WEBHOOK_URL` (public `https://` URL) and option
 - If `WEBHOOK_SECRET` starts with `whsec_`, `webhook-signature` (Standard Webhooks) is sent.
 - If `WEBHOOK_SECRET` is a plain string (not `whsec_`), `X-Clanker-Mail-Signature: sha256=<hex(HMAC-SHA256(secret, rawBody))>` is sent instead.
 - Test with `POST /api/webhook/test` (requires `full` scope or admin `API_TOKEN`; returns `409 NOT_CONFIGURED` if `WEBHOOK_URL` is unset).
+
+## Retrying a send
+
+Check for `idempotency` in `GET /api/status` features before relying on this behavior. Older Workers can ignore unknown fields.
+
+For `POST /api/send`, pass `Idempotency-Key` in the HTTP headers or `idempotency_key` in the JSON body. MCP `email_send` accepts the same JSON field. Use 1–128 ASCII letters, digits, dots, underscores, colons or hyphens. Pick a unique key per intended message.
+
+```bash
+clanker-mail send --to customer@example.net --subject "Order received" \
+  --idempotency-key order-482-confirmation --body "Thanks for your order."
+```
+
+Within 24 hours of the first attempt, retry with the same authenticated device, Access identity or admin credential and the same payload. Object field order can change. Array order and attachment contents must match.
+
+- A completed request returns the saved receipt without another send or quota charge.
+- HTTP 409 with `IDEMPOTENCY_CONFLICT` means the payload differs.
+- HTTP 409 with `SEND_PENDING` means dispatch is underway or the outcome is unknown. Check sent mail and retry with the same key after a short delay. A pending entry can persist until expiry if the provider or Worker failed during dispatch. A new key or a retry after expiry can send a duplicate.
+- Validation and quota failures release the key. A keyed CLI forward fails if the original attachments cannot be included. It never retries with changed content.
+
+The Worker stores a request digest and a receipt, including recipient addresses and subject, in SQLite. The hourly cleanup removes expired entries. This feature applies to direct sends, replies and forwards through `/api/send`. Draft sends use a separate endpoint.

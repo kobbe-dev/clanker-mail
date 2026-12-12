@@ -25,6 +25,10 @@ Let it do tasks that need an email address, without giving it access to your rea
 
 </div>
 
+![Terminal demo of clanker-mail waiting for a tagged email and extracting its verification link](docs/demo.gif)
+
+<details><summary>Example agent workflow</summary>
+
 ```text
 you   › My agents are maxing out the CPU. Make an account on finn.no (a secondhand
         marketplace) and save searches for an upgrade in my price range.
@@ -43,6 +47,8 @@ agent › $ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com
         4 new alerts. One fits: Ryzen 9 7950X + AM5 board, 5 200 kr for both.
         Sent it to your email: https://www.finn.no/recommerce/forsale/item/…
 ```
+
+</details>
 
 ## Example use cases
 
@@ -100,7 +106,7 @@ Cloudflare asks for a payment method before it turns on R2, even within the free
 
 ## Built-in guardrails
 
-- **`+tags` keep agents apart.** Give each agent or site its own address, like `claude+finn@…`, and filter with `--to`, so parallel agents only wait for their own mail.
+- **`+tags` filter a shared inbox.** Give each agent or site an address like `claude+finn@…` and filter with `--to`. Every logged-in agent can read the whole mailbox. Use separate deployments for private inboxes.
 - **Strangers can't give orders.** Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged untrusted and fenced in random tags.
 - **You approve every login** by email from your own address.
 - **You decide who it can email**: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
@@ -148,11 +154,24 @@ curl -fsSL https://clanker-mail.<subdomain>.workers.dev/install | sh
 
 Installs `clanker-mail` to `~/.local/bin` and the skill to `~/.claude/skills/clanker-mail` and `~/.agents/skills/clanker-mail`, then runs `clanker-mail login` (send the 8-character code from your `ACCESS_EMAILS` address to pair).
 
-Verify everything end-to-end:
+Run `clanker-mail doctor` to check the Worker, login, mailbox, CLI version, R2 listing and sending policy without sending anything. To test actual delivery, run the following command and reply to its email.
 
 ```bash
 clanker-mail setup-check
 ```
+
+</details>
+
+<details>
+<summary><b>Troubleshooting setup</b></summary>
+
+| Symptom | What to check |
+|---|---|
+| Deploy fails on R2 | Enable R2 on the Cloudflare account and check the Worker's `BUCKET` binding. Run `clanker-mail doctor` once paired. |
+| Login keeps waiting | Send the current code from an address in `ACCESS_EMAILS` to the exact agent address. Check the Email Routing rule points to this Worker and the sender passes DMARC. Restart `clanker-mail login` for a fresh code. |
+| Tagged mail never arrives | Enable Subaddressing on the receiving domain and check the base address routes to the Worker. Try the base address by itself first. |
+| Sending is rejected | Check the sending domain, `ALLOWED_RECIPIENTS`, daily limit and device scope. On the free plan, verify the destination address in Cloudflare. |
+| The setup email arrives but the check times out | Reply directly from an approved address with the subject unchanged. Check the receiving subdomain and routing rule. |
 
 </details>
 
@@ -168,6 +187,12 @@ clanker-mail wait --to claude+github@… --links     # block until a matching em
 clanker-mail reply <id> --body "Sounds good"
 clanker-mail addresses                             # which address you gave which site
 ```
+
+`wait` looks back two minutes by default. Use `--since 2026-12-03T10:00Z` to change the start time. A filtered wait marks older matches in the result set read so a resend supersedes earlier codes. An unfiltered wait marks only the newest message read. Use `--peek` to leave everything unread. Read-only logins do this automatically.
+
+For automated sends, replies and forwards, supply a unique `--idempotency-key` and reuse it with identical arguments if the connection drops. [Retry behavior and limits](INTEGRATIONS.md#retrying-a-send) apply for 24 hours.
+
+With `--json`, fatal command errors go to stderr as JSON with `error`, `code` and `retryable`. A wait timeout exits with status 3. Commands that report partial results or diagnostic failures can also return a report on stdout with a nonzero exit status.
 
 Run `clanker-mail --help` for the rest: drafts, attachments, search, screenshots, devices.
 
@@ -319,6 +344,7 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 
 | Method | Path | Description |
 |---|---|---|
+| `GET` | `/api/doctor` | Check R2 listing access without sending mail |
 | `GET` | `/api/status` | Address, unread counts, 24h send stats, auth info |
 | `GET` | `/api/messages` | List/search (`folder`, `unread`, `trusted`, `to`, `from`, `q`, `cursor`, `wait_ms`) |
 | `GET / PATCH / DELETE` | `/api/messages/:id` | Read (`?peek=1`), update flags, or move to trash (purged after 30d) |
