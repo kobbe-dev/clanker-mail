@@ -39,6 +39,19 @@ describe("GET /api/messages?wait_ms (the wait feature)", () => {
     expect(ms).toBeLessThan(5000);
   });
 
+  it("waits for the entire long subject even when a prefix already matches", async () => {
+    const prefix = "a".repeat(65);
+    const subject = prefix + "b";
+    const created_at = new Date().toISOString();
+    await insertRow(env, { id: "prefix1111", created_at, subject: prefix + "c" });
+    const pending = waitList(env, { subject }, 3000);
+    await tick(100);
+    await insertRow(env, { id: "match11111", created_at, subject });
+    const [, ids, status] = await pending;
+    expect(status).toBe(200);
+    expect(ids).toEqual(["match11111"]);
+  });
+
   it("answers at once when something already matches, newest first", async () => {
     const since = new Date(Date.now() - 60_000).toISOString();
     await insertRow(env, { id: "older11111", created_at: new Date(Date.now() - 2000).toISOString(), subject: "code 1" });

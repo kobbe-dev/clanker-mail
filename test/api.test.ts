@@ -70,6 +70,37 @@ describe("list filters", () => {
     expect((await ids("q=code")).sort()).toEqual(["Sale", "Your code 1234"]);
   });
 
+  it.each([48, 49, 66])("matches the full %i-character subject substring", async (length) => {
+    const term = "a".repeat(length - 1) + "b";
+    const subject = "Before " + term + " after";
+    await deliver(env, eml({ subject }));
+    expect(await ids("subject=" + term.toUpperCase())).toEqual([subject]);
+    expect(await ids("subject=" + term.slice(0, -1) + "c")).toEqual([]);
+  });
+
+  it("keeps Unicode case and treats %, _ and backslash literally in subject and search", async () => {
+    const term = "雪".repeat(17) + "É%_\\End";
+    await insertRow(env, { id: "literal001", created_at: new Date().toISOString(), subject: term });
+    for (const key of ["subject", "q"]) {
+      const match = (value: string) => ids(new URLSearchParams({ [key]: value }).toString());
+      expect(await match(term.replace("End", "END"))).toEqual([term]);
+      expect(await match(term.replace("É", "é"))).toEqual([]);
+      expect(await match(term.replace("nd", "%d"))).toEqual([]);
+      expect(await match(term.replace("nd", "_d"))).toEqual([]);
+      expect(await match(term.replace("\\", ""))).toEqual([]);
+    }
+  });
+
+  it("combines a long sender substring and a long quoted body phrase", async () => {
+    const sender = "a".repeat(50) + "_team";
+    const phrase = "invoice number " + "4".repeat(50);
+    await deliver(env, eml({ from: sender + "@example.net", subject: "Invoice", text: phrase }));
+    const search = (from: string, text: string) => ids(new URLSearchParams({ from, q: '"' + text + '"' }).toString());
+    expect(await search(sender.toUpperCase(), phrase)).toEqual(["Invoice"]);
+    expect(await search(sender + "x", phrase)).toEqual([]);
+    expect(await search(sender, phrase + "5")).toEqual([]);
+  });
+
   it("q= needs every word somewhere, in any order and field; quotes keep a phrase", async () => {
     expect(await ids("q=sale%20news")).toEqual(["Sale"]); // body word + sender
     expect(await ids("q=SAVE%20big")).toEqual(["Sale"]); // out of order

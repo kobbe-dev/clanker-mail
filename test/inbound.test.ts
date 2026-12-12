@@ -85,9 +85,10 @@ describe("inbound", () => {
 
   it("threads a header-less Re: onto our outbound message to that sender", async () => {
     const { env: e2 } = makeEnv();
-    const sent = await apiJson(e2, "POST", "/api/send", { to: "pal@example.net", subject: "Lunch?", text: "hi" });
+    const from = "pal".repeat(16) + "@example.net";
+    const sent = await apiJson(e2, "POST", "/api/send", { to: from, subject: "Lunch?", text: "hi" });
     expect(sent.__status).toBe(200);
-    await deliver(e2, eml({ from: "pal@example.net", subject: "RE: Lunch?" }));
+    await deliver(e2, eml({ from, subject: "RE: Lunch?" }));
     expect((await latest(e2)).thread_id).toBe(sent.id);
   });
 

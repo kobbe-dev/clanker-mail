@@ -30,6 +30,20 @@ describe("addresses: inbound", () => {
     expect((await apiJson(env, "GET", `/api/messages/${r.messages[1].id}`))).not.toHaveProperty("delivered_to");
   });
 
+  it("matches long base addresses and their +tags only on the same domain", async () => {
+    const { env } = makeEnv();
+    const local = "team_" + "x".repeat(40);
+    const base = local + "@" + DOMAIN;
+    const tagged = local + "+news@" + DOMAIN;
+    await receive(env, base, { subject: "base" });
+    await receive(env, tagged, { subject: "tag" });
+    await receive(env, tagged + ".net", { subject: "other domain" });
+    await receive(env, tagged.replace("_", "a"), { subject: "other local" });
+    const matches = async (to: string) => subjects(await apiJson(env, "GET", "/api/messages?to=" + encodeURIComponent(to)));
+    expect(await matches(base)).toEqual(["base", "tag"]);
+    expect(await matches(tagged)).toEqual(["tag"]);
+  });
+
   it("to= matches an address and its +tags; a +tag matches only itself", async () => {
     const { env } = makeEnv();
     await receive(env, `research@${DOMAIN}`, { subject: "plain" });

@@ -226,10 +226,14 @@ function searchTerms(q: string): string[] {
   return terms;
 }
 
-/** Escape LIKE metacharacters; use with ESCAPE '\\'. */
-function likeEscape(s: string): string {
-  return s.replace(/[\\%_]/g, (c) => "\\" + c);
+// Durable Object SQLite caps LIKE patterns at 50 bytes. instr treats the entire value literally,
+// and SQLite's lower preserves LIKE's ASCII-only case folding. Only pass fixed SQL column names.
+function containsSql(column: string): string {
+  return `instr(lower(${column}), lower(?)) > 0`;
 }
+
+const SEARCH_COLUMNS = ["subject", "from_addr", "from_name", "text_body", "to_addrs", "cc_addrs"];
+const SEARCH_TERM_SQL = `(${SEARCH_COLUMNS.map(containsSql).join(" OR ")})`;
 
 function stripRe(subject: string): string {
   return subject.replace(/^(\s*(re|fwd?|sv|aw)\s*:\s*)+/i, "").trim();
@@ -253,8 +257,8 @@ async function findThread(
   if (/^\s*re\s*:/i.test(subject)) {
     const row = await db(env).all<{ thread_id: string; subject: string }>(
       `SELECT thread_id, subject FROM messages
-       WHERE direction = 'out' AND to_addrs LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 20`,
-      `%"${likeEscape(fromAddr.toLowerCase())}"%`,
+       WHERE direction = 'out' AND ${containsSql("to_addrs")} ORDER BY created_at DESC LIMIT 20`,
+      JSON.stringify(fromAddr.toLowerCase()),
     );
     const base = stripRe(subject).toLowerCase();
     const hit = row.find((r) => stripRe(r.subject).toLowerCase() === base);
@@ -1159,15 +1163,13 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     // Every word (or "quoted phrase") must appear somewhere: subject, sender, recipients or body.
     const q = searchTerms(p.get("q") ?? "");
     for (const term of q) {
-      const like = `%${likeEscape(term)}%`;
-      where.push(`(subject LIKE ? ESCAPE '\\' OR from_addr LIKE ? ESCAPE '\\' OR from_name LIKE ? ESCAPE '\\'
-        OR text_body LIKE ? ESCAPE '\\' OR to_addrs LIKE ? ESCAPE '\\' OR cc_addrs LIKE ? ESCAPE '\\')`);
-      binds.push(like, like, like, like, like, like);
+      where.push(SEARCH_TERM_SQL);
+      binds.push(...SEARCH_COLUMNS.map(() => term));
     }
     const from = p.get("from");
     if (from) {
-      where.push(`from_addr LIKE ? ESCAPE '\\'`);
-      binds.push(`%${likeEscape(from.toLowerCase())}%`);
+      where.push(containsSql("from_addr"));
+      binds.push(from.toLowerCase());
     }
     const to = p.get("to");
     if (to) {
@@ -1176,8 +1178,10 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
       const at = addr.lastIndexOf("@");
       if (at <= 0) throw new HttpError(400, `bad 'to' '${to}' (a full address, e.g. research@your.domain)`);
       if (!addr.slice(0, at).includes("+")) {
-        where.push(`(envelope_to = ? OR envelope_to LIKE ? ESCAPE '\\')`);
-        binds.push(addr, `${likeEscape(addr.slice(0, at))}+%${likeEscape(addr.slice(at))}`);
+        const domain = addr.slice(at);
+        where.push(`(envelope_to = ? OR (instr(lower(envelope_to), ?) = 1
+          AND substr(envelope_to, -length(?)) = ? COLLATE NOCASE))`);
+        binds.push(addr, addr.slice(0, at) + "+", domain, domain);
       } else {
         where.push(`envelope_to = ?`);
         binds.push(addr);
@@ -1185,8 +1189,8 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
     }
     const subject = p.get("subject");
     if (subject) {
-      where.push(`subject LIKE ? ESCAPE '\\'`);
-      binds.push(`%${likeEscape(subject)}%`);
+      where.push(containsSql("subject"));
+      binds.push(subject);
     }
     const since = p.get("since");
     if (since) {
