@@ -372,3 +372,11 @@ describe("MCP endpoint (/mcp)", () => {
     expect(res.content[0].text).toContain("RECIPIENT_NOT_ALLOWED");
   });
 });
+
+it("email_send passes through the idempotency key", async () => {
+  const { env, sent } = makeEnv();
+  const args = { to: "a@example.net", subject: "Test", text: "Hi", idempotency_key: "mcp-1" };
+  const first = await mcpCall(env, "email_send", args);
+  expect(await mcpCall(env, "email_send", args)).toEqual(first);
+  expect(sent).toHaveLength(1);
+});

@@ -154,6 +154,7 @@ const TOOLS: ToolDef[] = [
         html: { type: "string", description: "Optional HTML body." },
         from: { type: "string", description: "Optional sender address: your address, a +tag of it, or another configured address or @domain." },
         reply_to_id: { type: "string", description: "Message id to reply to (sets In-Reply-To/References and thread)." },
+        idempotency_key: { type: "string", description: "Reuse for the same send on retry within 24 hours. Use a unique key per logical send." },
         reply_all: { type: "boolean", description: "With reply_to_id, CC other recipients." },
         forward_id: { type: "string", description: "Message id to forward." },
         include_attachments: { type: "boolean", description: "With forward_id, include original attachments (default true)." },
@@ -553,7 +554,7 @@ async function runTool(name: string, args: Record<string, unknown>, api: Interna
         return `No matching email arrived within ${timeoutSec}s. You can call email_wait again with since="${since}" to keep waiting.`;
       }
       const hit = hits[0];
-      if (!args.peek && hits.length > 1) {
+      if (!args.peek && hits.length > 1 && (args.from || args.to || args.subject)) {
         await callApiJson(api, "POST", "/api/messages/bulk", {
           ids: hits.slice(1).map((m) => m.id),
           set: { is_read: true },
@@ -614,7 +615,7 @@ async function runTool(name: string, args: Record<string, unknown>, api: Interna
 
     case "email_send": {
       const payload: Record<string, unknown> = {};
-      for (const k of ["to", "cc", "subject", "text", "html", "from", "reply_to_id", "reply_all", "forward_id", "include_attachments"]) {
+      for (const k of ["idempotency_key", "to", "cc", "subject", "text", "html", "from", "reply_to_id", "reply_all", "forward_id", "include_attachments"]) {
         if (args[k] !== undefined) payload[k] = args[k];
       }
       const r = await callApiJson(api, "POST", "/api/send", payload);

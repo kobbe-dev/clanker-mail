@@ -230,6 +230,14 @@ const MIGRATIONS = [
 
   // setup-check: a reply with the code counts from any ACCESS_EMAILS address, so record which one it came from.
   `ALTER TABLE setup_checks ADD COLUMN reply_from TEXT;`,
+
+  // A null result means dispatch has started or its outcome is unknown.
+  `CREATE TABLE send_keys (
+     owner TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+     created_at TEXT NOT NULL, result TEXT,
+     PRIMARY KEY (owner, key)
+   );
+   CREATE INDEX idx_send_keys_created ON send_keys(created_at);`,
 ];
 
 function migrate(storage: DurableObjectStorage): void {

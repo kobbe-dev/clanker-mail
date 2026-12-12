@@ -53,7 +53,7 @@ const FIXTURES = [
 const shortHash = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 12);
 
 /** bundle: {cli, skill} served at /cli and /skill and advertised in x-clanker-mail-* headers (servedCli overrides the body). */
-async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false, hostedUi = true } = {}) {
+async function fakeWorker({ features, scope = "full", failBulk = false, messages = FIXTURES, drafts = [], bundle, failLists = 0, forwardTooLarge = false, hostedUi = true } = {}) {
   const reqs = [];
   const draftStore = drafts.map((d) => ({ ...d }));
   const server = http.createServer(async (req, res) => {
@@ -73,9 +73,10 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
     const parts = url.pathname.split("/").filter(Boolean);
     const byId = (id) => messages.find((m) => m.id === id);
     if (url.pathname === "/auth/info") return hostedUi === 503 ? send(503, { error: "unavailable" }) : hostedUi ? send(200, { hosted_ui: true }) : send(404, { error: "not found" });
+    if (url.pathname === "/api/doctor") return send(200, { r2: true });
     if (url.pathname === "/api/status") {
       return send(200, {
-        address: SELF, worker_version: "1.0.0", unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
+        auth: { scope }, address: SELF, worker_version: "1.0.0", unread: 1, unread_trusted: 0, received: 5, sent: 0, recipients_24h: 0, daily_send_limit: null,
         access_emails: [], allowed_recipients: [], ...(features ? { api_version: 2, features } : {}),
       });
     }
@@ -109,6 +110,7 @@ async function fakeWorker({ features, messages = FIXTURES, drafts = [], bundle, 
       });
     }
     if (url.pathname === "/api/messages/bulk") {
+      if (failBulk) return send(503, { error: "unavailable" });
       return send(200, { updated: body ? JSON.parse(body).ids.filter(byId).length : 0, missing: JSON.parse(body).ids.filter((i) => !byId(i)) });
     }
     if (url.pathname === "/api/send") {
@@ -492,7 +494,7 @@ test("wait: newest match wins and older matches are marked read, with the wait f
     const r = await run(w, ["wait", "--subject", "code", "--timeout", "5"]);
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /^new1111111 /);
-    assert.deepEqual(mutations(w).map((x) => [x.method, x.path, x.body]), [["PATCH", "/api/messages/old1111111", { is_read: true }]]);
+    assert.deepEqual(mutations(w).map((x) => [x.method, x.path, x.body]), [["POST", "/api/messages/bulk", { ids: ["old1111111"], set: { is_read: true } }]]);
   });
 });
 
@@ -2195,4 +2197,93 @@ test("mcp: wraps 401/404 HTTP errors and forwards 400 JSON-RPC errors without co
       assert.equal(byId.get(3).error.code, -32600);
     },
   );
+});
+
+test("reply rejects --all=false before contacting the Worker", () =>
+  withWorker({}, async (w) => {
+    const r = await run(w, ["reply", "new1111111", "--all=false", "hello", "--json"]);
+    assert.equal(r.code, 1);
+    assert.match(JSON.parse(r.err).error, /--all takes no value/);
+    assert.equal(w.reqs.length, 0);
+  }));
+
+test("wait leaves other mail alone for read-only, peek and unfiltered waits", async () => {
+  const messages = ["new1111111", "old1111111"].map((id) => msg({ id, subject: "code", created_at: ago(1) }));
+  for (const [scope, flags] of [["read", ["--subject", "code"]], ["full", ["--peek", "--subject", "code"]], ["full", []]]) {
+    await withWorker({ features: WAIT_FEATURES, messages, scope }, async (w) => {
+      const r = await run(w, ["wait", ...flags, "--since", "2020-01-01", "--timeout", "2"]);
+      assert.equal(r.code, 0, r.err);
+      assert.deepEqual(mutations(w), []);
+      assert.equal(w.reqs.find((x) => x.path === "/api/messages").query.since, "2020-01-01T00:00:00.000Z");
+      assert.equal(w.reqs.at(-1).query.peek, flags.length ? "1" : undefined);
+    });
+  }
+});
+
+test("doctor can inspect a read-only mailbox without sending", () =>
+  withWorker({ features: ["doctor"], scope: "read" }, async (w) => {
+    const r = await run(w, ["doctor", "--json"]);
+    assert.equal(r.code, 0, r.err);
+    assert.equal(JSON.parse(r.out).sending, "read-only");
+    assert.equal(JSON.parse(r.out).r2, true);
+    assert.deepEqual(mutations(w), []);
+  }));
+
+test("send requires Worker support before using an idempotency key", async () => {
+  const args = ["send", "--to", "x@example.net", "--subject", "Test", "hello", "--idempotency-key", "test-1"];
+  await withWorker({}, async (w) => {
+    assert.equal((await run(w, args)).code, 1);
+    assert.deepEqual(mutations(w), []);
+  });
+  await withWorker({ features: ["idempotency"] }, async (w) => {
+    assert.equal((await run(w, args)).code, 0);
+    assert.equal(mutations(w)[0].body.idempotency_key, "test-1");
+  });
+});
+
+test("JSON errors include HTTP status and avoid automatic retries for missing mail", () =>
+  withWorker({}, async (w) => {
+    const r = await run(w, ["read", "zzzzzzzzzz", "--json"]);
+    assert.equal(r.code, 1);
+    const error = JSON.parse(r.err);
+    assert.equal(error.code, "HTTP_404");
+    assert.equal(error.retryable, false);
+  }));
+
+test("wait returns the newest message even when marking older matches fails", () => {
+  const messages = ["new1111111", "old1111111"].map((id) => msg({ id, subject: "code", created_at: ago(1) }));
+  const bundle = { cli: NEW_CLI, skill: NEW_SKILL };
+  return withWorker({ features: WAIT_FEATURES, messages, failBulk: true, bundle }, async (w) => {
+    const inst = installCopy();
+    const result = await run(w, ["wait", "--subject", "code", "--json", "--timeout", "2"], {
+      cli: inst.cli, env: inst.env,
+    }).finally(inst.cleanup);
+    assert.equal(result.code, 0, result.err);
+    assert.equal(JSON.parse(result.out).id, messages[0].id);
+    assert.match(JSON.parse(result.err).warning, /older matches/);
+  });
+});
+
+test("setup-check reports a final failed poll even when the deadline has passed", async () => {
+  const r = await setupCheckRun({
+    "POST /api/setup-check": [201, { ...CHECK, interval_ms: 2000 }],
+    "GET /api/setup-check/chk2345678": [503, { error: "offline" }],
+  }, ["--json", "--timeout", "1"]);
+  assert.equal(r.code, 1);
+  assert.equal(JSON.parse(r.err).retryable, false);
+  assert.equal(r.reqs.filter((req) => req.method === "POST").length, 1);
+});
+
+test("a bundle update leaves a subsequent fatal JSON error parseable", async () => {
+  const inst = installCopy();
+  try {
+    await withWorker({ bundle: { cli: NEW_CLI, skill: NEW_SKILL } }, async (w) => {
+      const r = await run(w, ["read", "zzzzzzzzzz", "--json"], { cli: inst.cli, env: inst.env });
+      assert.equal(r.code, 1);
+      assert.equal(JSON.parse(r.err).code, "HTTP_404");
+      assert.equal(fs.readFileSync(inst.cli, "utf8"), NEW_CLI);
+    });
+  } finally {
+    inst.cleanup();
+  }
 });

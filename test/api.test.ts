@@ -29,6 +29,8 @@ describe("auth + status", () => {
       "webhooks",
       "scopes",
       "mcp",
+      "doctor",
+      "idempotency",
     ]);
     expect(s.drafts).toBe(0);
     expect(s.webhooks).toBe(0);
@@ -260,4 +262,12 @@ describe("drafts", () => {
     // Draft is deleted after successful send.
     expect((await api(env, "GET", `/api/drafts/${incomplete.id}`)).status).toBe(404);
   });
+});
+
+it("doctor checks R2 without sending or exposing object names", async () => {
+  const { env, sent } = makeEnv();
+  expect(await apiJson(env, "GET", "/api/doctor")).toEqual({ r2: true, __status: 200 });
+  const unavailable = { async list() { throw new Error("offline"); } } as unknown as R2Bucket;
+  expect((await apiJson({ ...env, BUCKET: unavailable }, "GET", "/api/doctor")).r2).toBe(false);
+  expect(sent).toHaveLength(0);
 });

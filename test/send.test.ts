@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { api, apiJson, b64, clearDb, db, deliver, eml, latest, makeEnv, row, runScheduled } from "./helpers";
+import worker from "../src/index";
+import { TOKEN, api, apiJson, b64, clearDb, db, deliver, eml, latest, makeEnv, row, runScheduled } from "./helpers";
 
 const count = async (env: any, where = "1=1") =>
   (await db(env).first<{ n: number }>(`SELECT COUNT(*) AS n FROM messages WHERE ${where}`))!.n;
@@ -282,4 +283,83 @@ describe("trash vs quota, purge", () => {
     expect(await row(env, recentIn.id)).not.toBeNull();
     expect(await env.BUCKET.get(`raw/${recentIn.id}.eml`)).not.toBeNull();
   });
+});
+
+describe("idempotent sends", () => {
+  const body = { to: "a@example.net", subject: "Test", text: "Hello", idempotency_key: "order-1" };
+  beforeEach(() => clearDb(makeEnv().env));
+
+  it("serializes concurrent sends, replays the receipt, and rejects changed content", async () => {
+    const { env, sent } = makeEnv({ DAILY_SEND_LIMIT: "1" });
+    const send = () => apiJson(env, "POST", "/api/send", body);
+    const results = await Promise.all([send(), send()]);
+    const receipt = results.find((r) => r.__status === 200);
+    expect(receipt.id).toBeTruthy();
+    expect(results.every((r) => r.id === receipt.id || r.code === "SEND_PENDING")).toBe(true);
+    expect(await send()).toEqual(receipt);
+    expect((await apiJson(env, "POST", "/api/send", { ...body, text: "changed" })).code).toBe("IDEMPOTENCY_CONFLICT");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("releases validation failures and expires old keys", async () => {
+    const { env, sent } = makeEnv();
+    expect((await api(env, "POST", "/api/send", { ...body, to: "" })).status).toBe(400);
+    expect((await api(env, "POST", "/api/send", body)).status).toBe(200);
+    await db(env).run("UPDATE send_keys SET created_at = '2000-01-01'");
+    expect((await api(env, "POST", "/api/send", body)).status).toBe(200);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("allows a retry after configuration is repaired before dispatch", async () => {
+    const { env, sent } = makeEnv();
+    expect((await api({ ...env, AGENT_EMAIL: "" }, "POST", "/api/send", body)).status).toBe(500);
+    expect((await api(env, "POST", "/api/send", body)).status).toBe(200);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("never converts a string false to reply-all", async () => {
+    const { env, sent } = makeEnv();
+    expect((await api(env, "POST", "/api/send", { ...body, reply_all: "false" })).status).toBe(400);
+    expect(sent).toHaveLength(0);
+  });
+});
+
+it("retains the key if dispatch fails with an uncertain outcome", async () => {
+  const { env } = makeEnv({}, { fail: true });
+  const body = { to: "a@example.net", subject: "Test", text: "Hi", idempotency_key: "uncertain" };
+  expect((await api(env, "POST", "/api/send", body)).status).toBe(502);
+  expect((await apiJson(env, "POST", "/api/send", body)).code).toBe("SEND_PENDING");
+});
+
+it("shares a key across header and JSON requests only for the same caller", async () => {
+  const { env, sent } = makeEnv();
+  await clearDb(env);
+  const body = { to: "a@example.net", subject: "Test", text: "Hello" };
+  const res = await worker.fetch(new Request("https://worker.example/api/send", {
+    method: "POST",
+    headers: { authorization: "Bearer " + TOKEN, "Idempotency-Key": "header-1", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }), env);
+  expect(res.status).toBe(200);
+  const keyed = { idempotency_key: "header-1", ...body };
+  const replay = await api(env, "POST", "/api/send", keyed);
+  expect(await replay.json()).toEqual(await res.json());
+  const device = await apiJson(env, "POST", "/api/devices", { name: "test" });
+  expect((await api(env, "POST", "/api/send", keyed, device.token)).status).toBe(200);
+  // Creating the device also sends the owner a login notice.
+  expect(sent.filter((m) => m.subject === body.subject)).toHaveLength(2);
+});
+
+it("refuses incomplete keyed forwards and allows retry after the attachment returns", async () => {
+  const { env, sent } = makeEnv();
+  await clearDb(env);
+  await deliver(env, eml({ attachments: [{ filename: "note.txt", type: "text/plain", content: "note" }] }));
+  const { id } = await latest(env);
+  const body = { forward_id: id, to: "a@example.net", idempotency_key: "forward-1" };
+  await env.BUCKET.delete(`att/${id}/0`);
+  expect((await apiJson(env, "POST", "/api/send", body)).code).toBe("MISSING_ATTACHMENT");
+  expect(sent).toHaveLength(0);
+  await env.BUCKET.put(`att/${id}/0`, "note");
+  expect((await api(env, "POST", "/api/send", body)).status).toBe(200);
+  expect(sent[0].attachments).toHaveLength(1);
 });

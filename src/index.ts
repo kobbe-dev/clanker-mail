@@ -86,6 +86,8 @@ const FEATURES = [
   "webhooks",
   "scopes",
   "mcp",
+  "doctor",
+  "idempotency",
 ];
 const MAX_ATTACHMENTS = 32; // Cloudflare Email Sending per-message limit
 // Raw bytes; base64 + MIME overhead must stay under Email Sending's 25 MiB message limit.
@@ -377,8 +379,6 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: E
     await cleanup();
     return;
   }
-
-  const forwardTo = setting(env.FORWARD_TO);
   await dispatchWebhook(env, ctx, "email.received", `email.received:${id}`, {
     id,
     thread_id: threadId,
@@ -400,6 +400,8 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: E
       size: a.size,
     })),
   });
+
+  const forwardTo = setting(env.FORWARD_TO);
   if (forwardTo) {
     try {
       await message.forward(forwardTo);
@@ -624,6 +626,7 @@ async function buildForward(
   note: string,
   noteHtml: string | undefined,
   includeAttachments: boolean,
+  requireAll: boolean,
 ): Promise<{ text: string; html?: string; attachments: OutAttachment[]; warnings: string[] }> {
   const from = orig.from_name ? `${orig.from_name} <${orig.from_addr}>` : orig.from_addr;
   const to = (JSON.parse(orig.to_addrs) as string[]).join(", ");
@@ -663,6 +666,7 @@ async function buildForward(
     for (let i = 0; i < meta.length; i++) {
       const obj = await env.BUCKET.get(`att/${orig.id}/${i}`);
       if (!obj) {
+        if (requireAll) throw new HttpError(409, `Original attachment ${i} is missing from storage`, "MISSING_ATTACHMENT");
         warnings.push(`attachment ${i} (${meta[i].filename}) is missing from storage and was not forwarded`);
         continue;
       }
@@ -676,7 +680,60 @@ async function buildForward(
   return { text, html, attachments, warnings };
 }
 
-async function sendMessage(env: Env, body: SendBody): Promise<Row> {
+function checkReplyAll(body: Record<string, unknown>) {
+  if (body.reply_all !== undefined && typeof body.reply_all !== "boolean")
+    throw new HttpError(400, "reply_all must be a boolean");
+}
+
+const SEND_KEY_TTL = 86_400_000;
+
+async function sendRequest(req: Request, env: Env, who: Caller): Promise<Row> {
+  const body = await jsonObject(req);
+  checkReplyAll(body);
+  const header = req.headers.get("Idempotency-Key");
+  const key = header ?? body.idempotency_key;
+  if (key === undefined) return sendMessage(env, body);
+  if (typeof key !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(key) ||
+      (header !== null && body.idempotency_key !== undefined && body.idempotency_key !== header))
+    throw new HttpError(400, "Use one idempotency key of 1–128 letters, digits, dots, underscores, colons or hyphens");
+  delete body.idempotency_key;
+  const owner = who.kind === "device" ? "device:" + who.id : who.kind === "access" ? "access:" + who.email : "admin";
+  // Sort object fields while preserving array order. Store only a digest of the request.
+  const canonical = JSON.stringify(body, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  const fingerprint = btoa(String.fromCharCode(...new Uint8Array(hash)));
+  const now = new Date().toISOString();
+  const [claimed, existing] = await db(env).batch(
+    [`INSERT INTO send_keys (owner, key, fingerprint, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(owner, key) DO UPDATE SET fingerprint = excluded.fingerprint, created_at = excluded.created_at, result = NULL
+      WHERE send_keys.created_at < ? RETURNING key`, owner, key, fingerprint, now, new Date(Date.now() - SEND_KEY_TTL).toISOString()],
+    ["SELECT fingerprint, result FROM send_keys WHERE owner = ? AND key = ?", owner, key],
+  );
+  if (!claimed.length) {
+    if (existing[0].fingerprint !== fingerprint)
+      throw new HttpError(409, "Key already used with different mail", "IDEMPOTENCY_CONFLICT");
+    if (!existing[0].result)
+      throw new HttpError(409, "Send pending or outcome unknown. Check sent mail before retrying.", "SEND_PENDING");
+    return JSON.parse(existing[0].result);
+  }
+  let result;
+  const attempt = { dispatched: false };
+  try {
+    result = await sendMessage(env, body, attempt);
+  } catch (e) {
+    // Preparation can also fail with a 5xx (for example an R2 outage).
+    // Keep a pending key only when the provider may have accepted the mail.
+    if (!attempt.dispatched)
+      await db(env).run("DELETE FROM send_keys WHERE owner = ? AND key = ?", owner, key);
+    throw e;
+  }
+  await db(env).run("UPDATE send_keys SET result = ? WHERE owner = ? AND key = ?", JSON.stringify(result), owner, key)
+    .catch((e) => console.error("could not cache send receipt", e));
+  return result;
+}
+
+async function sendMessage(env: Env, body: SendBody, keyedAttempt?: { dispatched: boolean }): Promise<Row> {
   let to = asList(body.to);
   let cc = asList(body.cc);
   let subject = body.subject ?? "";
@@ -711,7 +768,7 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
     if (!to.length) throw new HttpError(400, "missing 'to'");
     forwardedFrom = orig.id;
     if (!subject) subject = fwdSubject(orig.subject || "");
-    const fwd = await buildForward(env, orig, body.text ?? "", body.html, body.include_attachments !== false);
+    const fwd = await buildForward(env, orig, body.text ?? "", body.html, body.include_attachments !== false, !!keyedAttempt);
     text = fwd.text;
     html = fwd.html;
     warnings.push(...fwd.warnings);
@@ -834,6 +891,7 @@ async function sendMessage(env: Env, body: SendBody): Promise<Row> {
 
   let result: EmailSendResult;
   try {
+    if (keyedAttempt) keyedAttempt.dispatched = true;
     result = await env.EMAIL.send({
       from: { email: self, name: displayName },
       to,
@@ -995,6 +1053,15 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
   const path = url.pathname.replace(/\/+$/, "");
   const parts = path.split("/").filter(Boolean); // ["api", ...]
   const method = req.method;
+
+  if (path === "/api/doctor" && method === "GET") {
+    try {
+      await env.BUCKET.list({ limit: 1 });
+      return json({ r2: true });
+    } catch {
+      return json({ r2: false });
+    }
+  }
 
   if (path === "/api/status" && method === "GET") {
     const since = new Date(Date.now() - 86_400_000).toISOString();
@@ -1161,7 +1228,7 @@ async function handleApi(req: Request, env: Env, who: Caller, ctx?: ExecutionCon
 
   if (path === "/api/send" && method === "POST") {
     requireFullScope(who, "sending mail");
-    return json(await sendMessage(env, (await req.json()) as SendBody));
+    return json(await sendRequest(req, env, who));
   }
 
   if (path === "/api/messages/bulk" && method === "POST") {
@@ -1755,6 +1822,7 @@ async function handleDrafts(
   if (!id && method === "POST") {
     requireFullScope(who, "creating drafts");
     const body = await jsonObject(req);
+    checkReplyAll(body);
     const replyToId = parseDraftOptStr(body.reply_to_id, "reply_to_id", 100);
     const forwardId = parseDraftOptStr(body.forward_id, "forward_id", 100);
     if (replyToId && forwardId) throw new HttpError(400, "use either reply_to_id or forward_id, not both");
@@ -1789,6 +1857,7 @@ async function handleDrafts(
     requireFullScope(who, "updating drafts");
     const cur = await getDraft(env, id);
     const body = await jsonObject(req);
+    checkReplyAll(body);
     const sets: string[] = [];
     const binds: unknown[] = [];
     const nextTo = body.to !== undefined ? asList(body.to) : (JSON.parse(cur.to_addrs || "[]") as string[]);
@@ -2009,6 +2078,8 @@ export default {
         (e) => console.error("idle device cleanup failed", e),
       ),
     );
+    ctx.waitUntil(db(env).run("DELETE FROM send_keys WHERE created_at < ?", new Date(Date.now() - SEND_KEY_TTL).toISOString())
+      .catch((e) => console.error("send key cleanup failed", e)));
     ctx.waitUntil(purgeSetupChecks(env).catch((e) => console.error("setup check cleanup failed", e)));
   },
 } satisfies ExportedHandler<Env>;
