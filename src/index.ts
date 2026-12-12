@@ -317,7 +317,19 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: E
       ...(cid ? { content_id: cid } : {}),
     };
   });
-  await Promise.all(puts);
+  const cleanup = async () => {
+    const keys = [`raw/${id}.eml`, `html/${id}.html`, ...attachments.map((_, i) => `att/${id}/${i}`)];
+    // Inbound mail can have more parts than one R2 multi-delete accepts.
+    for (let i = 0; i < keys.length; i += 1000) {
+      await env.BUCKET.delete(keys.slice(i, i + 1000)).catch((e) => console.error("inbound cleanup failed", id, e));
+    }
+  };
+  // Let every write settle before cleanup so a late write cannot recreate an orphan.
+  const failed = (await Promise.allSettled(puts)).find((r) => r.status === "rejected");
+  if (failed) {
+    await cleanup();
+    throw failed.reason;
+  }
 
   const now = new Date().toISOString();
   const date = parsed.date && !isNaN(Date.parse(parsed.date)) ? new Date(parsed.date).toISOString() : now;
@@ -353,33 +365,41 @@ async function handleInbound(message: ForwardableEmailMessage, env: Env, ctx?: E
     envelopeTo,
     JSON.stringify(attachments),
     message.rawSize,
-  );
+  ).catch(async (e) => {
+    // A lost RPC response can also mean the insert committed. Keep files if uncertain.
+    const stored = await db(env).first("SELECT id FROM messages WHERE id = ?", id);
+    if (!stored) await cleanup();
+    throw e;
+  });
 
-  if (inserted.length) {
-    await dispatchWebhook(env, ctx, "email.received", `email.received:${id}`, {
-      id,
-      thread_id: threadId,
-      from: fromAddr,
-      from_name: from.name || null,
-      to: toAddrs,
-      cc: ccAddrs,
-      envelope_to: envelopeTo,
-      subject,
-      text: webhookText(text, id),
-      snippet,
-      trusted,
-      dmarc: auth.dmarc,
-      received_at: now,
-      attachments: attachments.map((a, index) => ({
-        index,
-        filename: a.filename,
-        content_type: a.mime,
-        size: a.size,
-      })),
-    });
+  if (!inserted.length) {
+    // A concurrent delivery won the unique Message-ID + envelope address.
+    await cleanup();
+    return;
   }
 
   const forwardTo = setting(env.FORWARD_TO);
+  await dispatchWebhook(env, ctx, "email.received", `email.received:${id}`, {
+    id,
+    thread_id: threadId,
+    from: fromAddr,
+    from_name: from.name || null,
+    to: toAddrs,
+    cc: ccAddrs,
+    envelope_to: envelopeTo,
+    subject,
+    text: webhookText(text, id),
+    snippet,
+    trusted,
+    dmarc: auth.dmarc,
+    received_at: now,
+    attachments: attachments.map((a, index) => ({
+      index,
+      filename: a.filename,
+      content_type: a.mime,
+      size: a.size,
+    })),
+  });
   if (forwardTo) {
     try {
       await message.forward(forwardTo);

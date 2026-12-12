@@ -144,3 +144,36 @@ describe("inbound", () => {
     ]);
   });
 });
+
+it("removes partial uploads when one R2 write fails", async () => {
+  const keys = new Set<string>();
+  const bucket = {
+    async put(key: string) {
+      if (key.startsWith("html/")) throw new Error("storage failure");
+      keys.add(key);
+    },
+    async delete(batch: string[]) { batch.forEach((key) => keys.delete(key)); },
+  };
+  const { env } = makeEnv({ BUCKET: bucket as unknown as R2Bucket });
+  await expect(deliver(env, eml({ html: "<p>Test</p>" }))).rejects.toThrow("storage failure");
+  expect(keys.size).toBe(0);
+});
+
+it("retains only the winner's R2 copy on concurrent redelivery", async () => {
+  const keys = new Set<string>();
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  const bucket = {
+    async put(key: string) {
+      keys.add(key);
+      if (keys.size === 2) release();
+      await ready;
+    },
+    async delete(batch: string[]) { batch.forEach((key) => keys.delete(key)); },
+  };
+  const { env } = makeEnv({ BUCKET: bucket as unknown as R2Bucket });
+  await clearDb(env);
+  const raw = eml();
+  await Promise.all([deliver(env, raw), deliver(env, raw)]);
+  expect([...keys]).toEqual([`raw/${(await latest(env)).id}.eml`]);
+});
