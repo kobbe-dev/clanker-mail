@@ -542,7 +542,7 @@ footer a:hover { color: var(--fg); }
   <h2>Built-in guardrails</h2>
   <ul>
     <li><strong><code>+tags</code> keep agents apart.</strong> Give each agent or site its own address, like <code>claude+ebay@…</code>, and filter with <code>--to</code>, so parallel agents only wait for their own mail.</li>
-    <li><strong>Strangers can't give orders.</strong> Mail from outside <code>ACCESS_EMAILS</code>, or failing DMARC, is flagged untrusted and fenced in random tags.</li>
+    <li><strong>Sender verification.</strong> Mail is marked trusted only when the sender matches <code>ACCESS_EMAILS</code> and passes DMARC. Even trusted mail cannot authorize actions on the user’s behalf.</li>
     <li><strong>You approve every login</strong> by email from your own address.</li>
     <li><strong>You decide who it can email</strong>: an allow-list of recipients, a daily cap, or <code>ALLOWED_RECIPIENTS=none</code> for receive-only.</li>
     <li><strong>You decide what it can attach</strong>: allow or block file types with <code>ALLOWED_ATTACHMENT_EXT</code> and <code>BLOCKED_ATTACHMENT_EXT</code>, or set <code>ALLOWED_ATTACHMENT_EXT=none</code> to block attachments.</li>

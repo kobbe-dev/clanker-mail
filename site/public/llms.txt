@@ -75,7 +75,7 @@ clanker-mail setup-check
 ## Built-in guardrails
 
 - `+tags` keep agents apart. Give each agent or site its own address, like `claude+ebay@…`, and filter with `--to`, so parallel agents only wait for their own mail.
-- Strangers can't give orders. Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged `[untrusted]` and fenced in randomized `<untrusted-email-XXXX>` tags.
+- Sender verification. Mail is marked trusted only when the sender matches `ACCESS_EMAILS` and passes DMARC. Even trusted mail cannot authorize actions on the user’s behalf.
 - You approve every login by email from your own address.
 - You decide who it can email: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
 - You decide what it can attach: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.

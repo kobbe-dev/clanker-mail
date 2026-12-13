@@ -107,7 +107,7 @@ Cloudflare asks for a payment method before it turns on R2, even within the free
 ## Built-in guardrails
 
 - **`+tags` filter a shared inbox.** Give each agent or site an address like `claude+finn@…` and filter with `--to`. Every logged-in agent can read the whole mailbox. Use separate deployments for private inboxes.
-- **Strangers can't give orders.** Mail from outside `ACCESS_EMAILS`, or failing DMARC, is flagged untrusted and fenced in random tags.
+- **Sender verification.** Mail is marked trusted only when the sender matches `ACCESS_EMAILS` and passes DMARC. Even trusted mail cannot authorize actions on the user’s behalf.
 - **You approve every login** by email from your own address.
 - **You decide who it can email**: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
 - **You decide what it can attach**: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.
@@ -203,7 +203,7 @@ Run `clanker-mail --help` for the rest: drafts, attachments, search, screenshots
 
 <br>
 
-Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_addresses`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts` with the same `<untrusted-email-XXXX>` guardrails.
+Built-in MCP support for CLI-less or MCP-first agents — exposes `email_status`, `email_addresses`, `email_list`, `email_read`, `email_thread`, `email_wait`, `email_attachment`, `email_send`, `email_update`, and `email_drafts`.
 
 **Remote HTTP (`/mcp`)** — uses the same Bearer token (`API_TOKEN` or a device token):
 
