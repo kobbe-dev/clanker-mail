@@ -1,33 +1,53 @@
 <div align="center">
 
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg">
-    <img alt="" src="docs/logo-light.svg" width="36" height="36" align="absmiddle">
-  </picture>
-  &nbsp;clanker-mail
-</h1>
+<img src="site/public/postbox.png" width="160" height="124" alt="">
 
-**Your agent's own email, so it doesn't need yours.**<br>
-Let it do tasks that need an email address, without giving it access to your real inbox.<br>
-<sub>One self-contained Cloudflare Worker · SQLite Durable Object for the mailbox · R2 for raw mail, HTML, and attachments</sub>
+<h1>clanker-mail</h1>
 
-<a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare" height="32"></a>
+**An inbox for your AI agent.**<br>
+Let your agent confirm accounts, watch for alerts, and send reports.<br>
+Your personal inbox stays private.
 
-<p>
-  <a href="#set-it-up">Set it up</a> &nbsp;·&nbsp;
-  <a href="#pick-your-interface">Interfaces</a> &nbsp;·&nbsp;
-  <a href="#built-in-guardrails">Guardrails</a> &nbsp;·&nbsp;
-  <a href="#reference">Reference</a> &nbsp;·&nbsp;
-  <a href="https://clankermail.com">clankermail.com</a>
-</p>
+[Setup](#set-it-up) · [Interfaces](#pick-your-interface) · [Guardrails](#built-in-guardrails) · [Reference](#reference)
 
 </div>
 
-![Terminal demo of clanker-mail waiting for a tagged email and extracting its verification link](docs/demo.gif)
+## Set it up
 
-<details><summary>Example agent workflow</summary>
+You’ll need a domain on Cloudflare. Your inbox runs on a single Worker in your account. [Check what’s free](#what-it-costs).
+
+**Paste this into Codex, Claude Code, or another coding agent.**
+
+```text
+Help me set up your own inbox with
+https://github.com/kobbe-dev/clanker-mail
+```
+
+<details>
+<summary><b>Set it up yourself</b></summary>
+
+1. [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail). Set `AGENT_EMAIL` to your agent’s address and `ACCESS_EMAILS` to yours.
+2. Open the Worker URL. Follow the checklist to turn on Email Sending and Email Routing.
+3. Run the install command from the checklist, approve the login by email, then run `clanker-mail setup-check` to test delivery.
+
+See [Manual setup in detail](#reference) for domain settings, routing rules, and troubleshooting.
+
+</details>
+
+## Example use cases
+
+Give each task a tagged address like `bot+shop@agent.example.com`. With subaddressing enabled, your agent can wait for just that task’s verification link.
+
+```sh
+clanker-mail wait --to bot+shop@agent.example.com --links
+```
+
+Tags filter one shared mailbox. Every signed-in agent can read all its mail.
+
+<details>
+<summary><b>Watch a sign-up and a saved search</b></summary>
+
+![Terminal demo of clanker-mail waiting for a tagged email and extracting its verification link](docs/demo.gif)
 
 ```text
 you   › My agents are maxing out the CPU. Make an account on finn.no (a secondhand
@@ -50,73 +70,55 @@ agent › $ clanker-mail inbox --unread --to claude+finn@agent.yourdomain.com
 
 </details>
 
-## Example use cases
-
-- **Tasks that need an email address** when you'd rather not give out your personal one, like sign-ups and logins (don't abuse it).
-- **Testing your own app's email flows**: sign-up, password reset and magic links, end to end.
-- **Public-facing addresses**, like a contact address. The agent triages mail no human wants to read through, and flags or forwards what needs you.
-- **Mail you hand off**: forward an email, or send it an idea, and an agent can pick it up later.
-- **Emails to yourself**: a daily summary, a finished report or a link it found, with files attached when you need them.
+- **Test your app.** Check sign-ups, password resets, and magic links end to end.
+- **Triage a public inbox.** Flag messages that need a human reply.
+- **Hand off a task.** Forward a message to your agent and get a report back with attachments.
 
 ## Don't use it for
 
-- **Anything sensitive or critical.** Use your real email for those.
-- **Spam**, or any mail people wouldn't want from an agent.
-
-## Set it up
-
-Paste this into Claude Code, Codex, or any coding agent:
-
-```text
-Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox
-```
-
-<details><summary>Or do it by hand (about 5 minutes)</summary>
-
-1. **Deploy** with the button above. Set `AGENT_EMAIL` and `ACCESS_EMAILS`.
-2. **Turn on email**: your Worker's setup page links to Email Sending and Routing.
-3. **Install**: `curl -fsSL https://<your-worker>/install | sh` and `clanker-mail setup-check`.
-
-Every step in detail is under [Reference](#reference).
-</details>
+Keep sensitive mail and critical accounts in your personal inbox. Never use an agent to send spam or unsolicited mail.
 
 ## Pick your interface
 
-| | Best for | How |
+| If you want to… | Use | Start here |
 |---|---|---|
-| **CLI + skill** (recommended) | Any agent that can run commands on its own machine | `clanker-mail inbox \| read \| wait \| send \| reply` |
-| **MCP** | Agents without their own machine, or stateless environments | `https://<your-worker>/mcp` |
-| **REST API + webhooks** | Your own apps, scripts and services | `/api/*`, see [INTEGRATIONS.md](INTEGRATIONS.md) |
-| **Web inbox** | You | `/ui` on your Worker, or `clanker-mail ui` |
+| Give a coding agent access | **CLI + skill** | `clanker-mail inbox` |
+| Connect a remote agent | **MCP** | `https://<your-worker>/mcp` |
+| Build an integration | **REST API + webhooks** | [Integration guide](INTEGRATIONS.md) |
+| Read mail yourself | **Web inbox** | Open `/ui` on your Worker or run `clanker-mail ui` |
 
-![clanker-mail web UI](docs/ui-dark.png)
+<details>
+<summary><b>Preview the web inbox</b></summary>
+
+![Web inbox with a message list, sender trust indicators, and a reply composer](docs/ui-dark.png)
+
+</details>
 
 ## What it costs
 
-You need a domain on Cloudflare. Most people pay nothing:
+Cloudflare requires a payment method to enable R2 storage, even on the free plan.
 
-| | Free plan | Workers Paid ($5/mo) |
+| Feature | Free plan | Workers Paid ($5/mo) |
 |---|---|---|
-| **Receiving mail** (Email Routing, Worker, Durable Object) | ✅ | ✅ |
-| **Sending to your own verified addresses** | ✅ | ✅ |
-| **Sending to anyone else** | — | 3,000 emails/mo included, then $0.35 per 1,000 |
-| **R2 storage** (raw mail, HTML, attachments) | 10 GB free | 10 GB free |
+| Receive mail | Included | Included |
+| Send to your verified addresses | Included | Included |
+| Send to other recipients | Unavailable | 3,000 emails/mo included, then $0.35 per 1,000 |
+| Store raw mail, HTML, and attachments | 10 GB free | 10 GB free |
 
-Cloudflare asks for a payment method before it turns on R2, even within the free tier. Email Sending is in beta, so check [Cloudflare's pricing](https://developers.cloudflare.com/email-service/platform/pricing/) for changes.
+Check [Cloudflare’s current pricing](https://developers.cloudflare.com/email-service/platform/pricing/) before choosing a plan.
 
 ## Built-in guardrails
 
-- **`+tags` filter a shared inbox.** Give each agent or site an address like `claude+finn@…` and filter with `--to`. Every logged-in agent can read the whole mailbox. Use separate deployments for private inboxes.
-- **Sender verification.** Mail is marked trusted only when the sender matches `ACCESS_EMAILS` and passes DMARC. Even trusted mail cannot authorize actions on the user’s behalf.
-- **You approve every login** by email from your own address.
-- **You decide who it can email**: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
-- **You decide what it can attach**: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.
+- **Approve access.** Pair a device by email from an address in `ACCESS_EMAILS`. Use separate deployments when agents need private inboxes.
+- **Check the sender.** A trusted message must match `ACCESS_EMAILS` and pass DMARC. Even trusted mail cannot authorize actions on your behalf.
+- **Limit sending.** Set a daily cap, restrict recipients, or set `ALLOWED_RECIPIENTS=none` for a receive-only mailbox.
+- **Control outgoing attachments.** Allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`. Set `ALLOWED_ATTACHMENT_EXT=none` to prevent sending or forwarding attachments.
 
-Recipient, send and attachment limits are optional Worker settings, listed under [Reference](#reference).
-
-For the trust model and a hardening checklist, see [SECURITY.md](SECURITY.md).
+See [optional Worker settings](#reference) and the [security checklist](SECURITY.md).
 
 ## Reference
+
+[clankermail.com](https://clankermail.com) · [Integrations](INTEGRATIONS.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
 <details>
 <summary><b>Manual setup in detail</b></summary>
@@ -125,7 +127,7 @@ For the trust model and a hardening checklist, see [SECURITY.md](SECURITY.md).
 
 ### 1. Deploy the Worker
 
-Click **Deploy to Cloudflare** above, keep the defaults, and fill in two settings:
+Choose [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail), keep the defaults, and fill in two settings.
 
 | Setting | Example | Purpose |
 |---|---|---|
@@ -333,7 +335,7 @@ npm run verify                     # typecheck + Worker (Miniflare DO/R2) + CLI 
 <details>
 <summary><b>Architecture &amp; REST API</b></summary>
 
-<br>
+One Cloudflare Worker handles incoming and outgoing mail. A SQLite Durable Object stores mailbox data. R2 stores raw messages, HTML, and attachments.
 
 ```text
 inbound:  sender → AGENT_EMAIL → Email Routing → Worker email() → Durable Object SQLite + R2 (.eml, html, attachments)
