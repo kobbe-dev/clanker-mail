@@ -16,9 +16,156 @@
 <meta name="twitter:image" content="https://clankermail.com/ui-dark.png">
 <link rel="canonical" href="https://clankermail.com/">
 <script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
-<script defer data-domain="clankermail.com" data-api="https://clanker-ops.com/a/wha1.tafjord-invest-as-2xwhnq.56.DaGecIWT1JU70cSx.bMbSw8OM0xqi-_iTWvVv0Z9VA4ZDRUoWOQP0oAbzqT4" src="https://clanker-ops.com/js/script.js"></script>
+<script defer fetchpriority="low" data-domain="clankermail.com" data-api="https://clanker-ops.com/a/wha1.tafjord-invest-as-2xwhnq.56.DaGecIWT1JU70cSx.bMbSw8OM0xqi-_iTWvVv0Z9VA4ZDRUoWOQP0oAbzqT4" src="https://clanker-ops.com/js/script.js"></script>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="site.css">
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #fbfaf4;
+  --ink: #191a1c;
+  --soft: #525557;
+  --line: #dcdcd4;
+  --blue: #174ee3;
+  --panel: white;
+  --button: #174ee3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #161922;
+    --ink: #f5f6ff;
+    --soft: #bbc1d0;
+    --line: #363d51;
+    --blue: #8eb2ff;
+    --panel: #202536;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+main, header, footer { width: min(1160px, 88%); margin: auto; }
+h1, h2, p { margin: 0; }
+p { color: var(--soft); }
+a { color: inherit; text-decoration: none; }
+a:hover, summary:hover { color: var(--blue); }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+button, summary { cursor: pointer; font: inherit; }
+header, footer, nav, .actions { display: flex; align-items: center; }
+header, footer { justify-content: space-between; }
+header { height: 100px; }
+header a, footer a, .actions a, .primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+}
+.brand { font-size: 23px; letter-spacing: -1.1px; font-weight: 720; gap: 9px; }
+.brand svg { width: 37px; }
+nav { gap: 36px; font-size: 15px; font-weight: 520; }
+.gh { width: 19px; height: 19px; }
+.btn-gh { border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; }
+footer { padding: 24px 0; border-top: 1px solid var(--line); font-size: 14px; }
+
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: clamp(54px, 5.2vw, 88px) 0;
+}
+h1 {
+  font-size: clamp(54px, 6.35vw, 86px);
+  font-weight: 690;
+  letter-spacing: -.058em;
+  line-height: 1.02;
+}
+h1 span { color: var(--blue); }
+.lead {
+  font-size: clamp(18px, 1.52vw, 21px);
+  line-height: 1.55;
+  letter-spacing: -.018em;
+  max-width: 455px;
+  margin: 26px 0 32px;
+}
+.actions { gap: 28px; font-weight: 600; letter-spacing: -.02em; }
+.primary {
+  border: none;
+  border-radius: 11px;
+  padding: 0 23px;
+  background: var(--button);
+  color: white;
+  font-weight: 600;
+}
+.actions .primary { min-height: 54px; gap: 18px; }
+.primary:hover { background: #103db8; color: white; }
+.hero img, .benefits img { display: block; image-rendering: pixelated; }
+.hero img { width: 100%; height: auto; }
+.benefits {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6%;
+  padding: 48px 0 68px;
+  border-block: 1px solid var(--line);
+}
+.benefits img { margin-bottom: 16px; }
+.benefits h2 { font-size: 21px; letter-spacing: -.04em; margin-bottom: 7px; }
+.benefits p { max-width: 310px; line-height: 1.6; overflow-wrap: anywhere; }
+.benefits a, #setup a { text-decoration: underline; text-underline-offset: 3px; }
+
+#setup { max-width: 720px; margin: auto; padding: 80px 0; overflow-wrap: anywhere; }
+#setup h2 { font-size: 40px; line-height: 1.15; letter-spacing: -.055em; margin-bottom: 16px; }
+.prompt {
+  padding: 24px;
+  margin: 24px 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 16px;
+}
+.prompt button { display: flex; margin-top: 20px; min-width: 190px; font-size: 15px; }
+summary { padding: 14px 0; font-weight: 600; }
+details { border-bottom: 1px solid var(--line); padding: 4px 0; }
+details p { padding-bottom: 16px; }
+details a { color: var(--blue); }
+ul, ol { margin: 0 0 16px; padding-left: 22px; }
+li + li { margin-top: 8px; }
+table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom: 1px solid var(--line); }
+.shot img { width: 100%; height: auto; border-radius: 12px; }
+
+@media (max-width: 850px) {
+  header { height: 78px; }
+  nav { gap: 18px; }
+  .hero { display: flex; flex-direction: column; gap: 36px; padding: 36px 0 48px; }
+  .hero > * { width: 100%; max-width: 560px; }
+  h1 { font-size: clamp(44px, 11vw, 70px); }
+  .benefits { grid-template-columns: 1fr; gap: 32px; }
+  .benefits article { display: grid; grid-template-columns: 44px 1fr; column-gap: 20px; }
+  .benefits p { max-width: none; grid-column: 2; }
+  .benefits img { grid-row: span 2; }
+}
+@media (max-width: 600px) {
+  header nav a:not(.btn-gh) { display: none; }
+  .brand { font-size: 20px; }
+  .btn-gh { padding: 0 12px; }
+  .actions { gap: 20px; font-size: 15px; }
+  .actions .primary { padding: 0 16px; gap: 10px; }
+  .lead { margin: 20px 0 24px; }
+  #setup { padding: 48px 0; }
+  #setup h2 { font-size: 32px; }
+  .table-wrap { overflow-x: auto; }
+  table { min-width: 490px; }
+}
+@media (max-width: 360px) {
+  .actions { font-size: 13px; gap: 12px; }
+  .actions .primary { padding: 0 12px; }
+}
+</style>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true"><symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol></svg>
@@ -57,7 +204,7 @@
         </a>
       </div>
     </div>
-    <img src="postbox.png" width="160" height="124" alt="A smiling envelope peeking out of a blue mailbox">
+    <img src="postbox.png" fetchpriority="high" width="160" height="124" alt="A smiling envelope peeking out of a blue mailbox">
   </section>
 
   <section class="benefits" id="how" aria-label="How it works">
@@ -104,7 +251,10 @@
           <tr><td><strong>Web inbox</strong></td><td>You</td><td><code>/ui</code> on your Worker, or <code>clanker-mail ui</code></td></tr>
         </tbody>
       </table></div>
-      <div class="shot"><img src="ui-dark.png" alt="clanker-mail web inbox showing trusted mail, untrusted verification codes, and reply composer" width="1280" height="780" loading="lazy"></div>
+      <div class="shot"><picture>
+        <source type="image/webp" srcset="ui-dark.webp">
+        <img src="ui-dark.png" alt="clanker-mail web inbox showing trusted mail, untrusted verification codes, and reply composer" width="1280" height="780" loading="lazy">
+      </picture></div>
     </details>
     <details>
       <summary>What does it cost?</summary>
