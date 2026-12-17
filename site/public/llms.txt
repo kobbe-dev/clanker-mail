@@ -79,3 +79,8 @@ clanker-mail setup-check
 - You approve every login by email from your own address.
 - You decide who it can email: an allow-list of recipients, a daily cap, or `ALLOWED_RECIPIENTS=none` for receive-only.
 - You decide what it can attach: allow or block file types with `ALLOWED_ATTACHMENT_EXT` and `BLOCKED_ATTACHMENT_EXT`, or set `ALLOWED_ATTACHMENT_EXT=none` to block attachments.
+
+## More Clanker tools
+
+- Clanker Drive (https://clankerdrive.com): Shared synced folder and SQLite databases for you and your AI agents.
+- Clanker Ops (https://clanker-ops.com): Uptime, error, cron, and visitor monitoring that your AI agents can investigate.

@@ -365,3 +365,8 @@ All `/api/*` endpoints require `Authorization: Bearer <token>` (device token or 
 Public endpoints: `GET /` (setup checklist), `/og.png`, `/health`, `/install`, `/cli`, `/skill`, `POST /pair/start`, `POST /pair/poll`.
 
 </details>
+
+## More Clanker tools
+
+- **[Clanker Drive](https://clankerdrive.com)** — Shared synced folder and SQLite databases for you and your AI agents.
+- **[Clanker Ops](https://clanker-ops.com)** — Uptime, error, cron, and visitor monitoring that your AI agents can investigate.
