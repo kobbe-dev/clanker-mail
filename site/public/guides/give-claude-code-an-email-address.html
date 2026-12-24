@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Give Claude Code its own email address — clanker-mail</title>
+<meta name="description" content="How to give Claude Code or Codex a dedicated email inbox without exposing your personal mail. Self-hosted Cloudflare Worker setup with CLI, +tags, and MCP.">
+<meta property="og:title" content="Give Claude Code its own email address — clanker-mail">
+<meta property="og:description" content="How to give Claude Code or Codex a dedicated email inbox without exposing your personal mail. Self-hosted Cloudflare Worker setup with CLI, +tags, and MCP.">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://clankermail.com/guides/give-claude-code-an-email-address">
+<meta property="og:image" content="https://clankermail.com/ui-dark.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Give Claude Code its own email address — clanker-mail">
+<meta name="twitter:description" content="How to give Claude Code or Codex a dedicated email inbox without exposing your personal mail. Self-hosted Cloudflare Worker setup with CLI, +tags, and MCP.">
+<meta name="twitter:image" content="https://clankermail.com/ui-dark.png">
+<link rel="canonical" href="https://clankermail.com/guides/give-claude-code-an-email-address">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Article",
+      "headline": "Give Claude Code its own email address",
+      "description": "How to give Claude Code or Codex a dedicated email inbox without exposing your personal mail. Self-hosted Cloudflare Worker setup with CLI, +tags, and MCP.",
+      "datePublished": "2026-12-24",
+      "dateModified": "2026-12-24",
+      "mainEntityOfPage": "https://clankermail.com/guides/give-claude-code-an-email-address",
+      "image": "https://clankermail.com/ui-dark.png",
+      "author": {
+        "@type": "Organization",
+        "name": "clanker-mail",
+        "url": "https://clankermail.com/"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "clanker-mail",
+        "url": "https://clankermail.com/"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "clanker-mail",
+          "item": "https://clankermail.com/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Give Claude Code its own email address",
+          "item": "https://clankermail.com/guides/give-claude-code-an-email-address"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
+<script defer fetchpriority="low" data-domain="clankermail.com" data-api="https://clanker-ops.com/a/wha1.tafjord-invest-as-2xwhnq.56.DaGecIWT1JU70cSx.bMbSw8OM0xqi-_iTWvVv0Z9VA4ZDRUoWOQP0oAbzqT4" src="https://clanker-ops.com/js/script.js"></script>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #fbfaf4;
+  --ink: #191a1c;
+  --soft: #525557;
+  --line: #dcdcd4;
+  --blue: #174ee3;
+  --panel: white;
+  --code-bg: #f1f0e8;
+  --button: #174ee3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #161922;
+    --ink: #f5f6ff;
+    --soft: #bbc1d0;
+    --line: #363d51;
+    --blue: #8eb2ff;
+    --panel: #202536;
+    --code-bg: #1d2231;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+header, footer { width: min(1160px, 88%); margin: auto; display: flex; align-items: center; justify-content: space-between; }
+header { height: 92px; }
+header a, footer a { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; color: inherit; text-decoration: none; }
+header a:hover, footer a:hover { color: var(--blue); }
+.brand { font-size: 22px; letter-spacing: -1px; font-weight: 720; }
+.brand svg { width: 34px; }
+nav { display: flex; align-items: center; gap: 28px; font-size: 15px; font-weight: 520; }
+.gh { width: 19px; height: 19px; }
+.btn-gh { border: 1px solid var(--line); border-radius: 10px; padding: 0 15px; }
+footer { padding: 24px 0; border-top: 1px solid var(--line); font-size: 14px; flex-wrap: wrap; gap: 12px 24px; margin-top: 64px; }
+footer nav { flex-wrap: wrap; }
+
+main { width: min(740px, 88%); margin: 16px auto 0; }
+.crumb { font-size: 14px; color: var(--soft); margin-bottom: 14px; }
+.crumb a { color: var(--soft); text-decoration: underline; text-underline-offset: 3px; }
+h1 {
+  margin: 0 0 16px;
+  font-size: clamp(34px, 5vw, 50px);
+  font-weight: 690;
+  letter-spacing: -.045em;
+  line-height: 1.08;
+}
+h2 {
+  margin: 40px 0 12px;
+  font-size: 25px;
+  letter-spacing: -.035em;
+  line-height: 1.2;
+}
+p { margin: 0 0 16px; color: var(--soft); }
+.lead { font-size: 18px; line-height: 1.55; color: var(--ink); margin-bottom: 24px; }
+main a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+ul, ol { margin: 0 0 18px; padding-left: 22px; color: var(--soft); }
+li + li { margin-top: 8px; }
+strong { color: var(--ink); }
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: var(--code-bg);
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: var(--ink);
+}
+pre {
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; font-size: 14px; }
+.table-wrap { overflow-x: auto; margin-bottom: 18px; }
+table { width: 100%; border-collapse: collapse; min-width: 520px; }
+th, td { padding: 11px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); color: var(--soft); }
+th { color: var(--ink); font-weight: 600; }
+.cta {
+  margin: 36px 0 0;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.cta h2 { margin-top: 0; font-size: 22px; }
+.cta-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; margin-top: 16px; }
+.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 20px;
+  border-radius: 10px;
+  background: var(--button);
+  color: white;
+  font-weight: 600;
+  text-decoration: none;
+}
+.primary:hover { background: #103db8; color: white; }
+@media (max-width: 600px) {
+  header { height: 76px; }
+  header nav a:not(.btn-gh) { display: none; }
+  footer nav { gap: 12px 18px; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true"><symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol></svg>
+<header>
+  <a class="brand" href="/">
+    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <circle cx="16" cy="4" r="1.75" fill="currentColor"/>
+      <path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+      <rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/>
+      <path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="12.5" cy="13" r="1.15" fill="currentColor"/>
+      <circle cx="19.5" cy="13" r="1.15" fill="currentColor"/>
+    </svg>
+    <span>clanker-mail</span>
+  </a>
+  <nav aria-label="Primary">
+    <a href="/#setup">Setup</a>
+    <a href="https://github.com/kobbe-dev/clanker-mail#reference">Docs</a>
+    <a class="btn-gh" href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>GitHub</span></a>
+  </nav>
+</header>
+
+<main>
+  <p class="crumb"><a href="/">clanker-mail</a> › Give Claude Code its own email address</p>
+  <h1>Give Claude Code its own email address</h1>
+  <p class="lead">Give Claude Code, Codex, or another coding agent a dedicated address on a subdomain you control (like <code>claude@agent.yourdomain.com</code>) instead of connecting your personal inbox. Your agent can confirm sign-ups, read verification codes, and send reports while your real mail stays private.</p>
+
+  <h2>Set up a self-hosted inbox in 3 steps</h2>
+  <p>If you have a domain on Cloudflare, you can run a dedicated mailbox as a single Cloudflare Worker (SQLite Durable Object + R2) with <a href="/">clanker-mail</a>. Paste this prompt into Claude Code or Codex to walk through it:</p>
+  <pre><code>Help me set up https://github.com/kobbe-dev/clanker-mail so you can have your own email address and inbox</code></pre>
+  <p>Or run the three steps yourself:</p>
+  <ol>
+    <li><strong>Deploy the Worker</strong> via the <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">Deploy to Cloudflare</a> button and set <code>AGENT_EMAIL</code> (e.g. <code>claude@agent.yourdomain.com</code>) and <code>ACCESS_EMAILS</code> (your own email).</li>
+    <li><strong>Enable Email Sending and Email Routing</strong> on that subdomain in Cloudflare, turn on <strong>Subaddressing</strong> (for <code>+tag</code>s), and route <code>AGENT_EMAIL</code> to the <code>clanker-mail</code> Worker.</li>
+    <li><strong>Install the CLI and skill</strong> (Node 18+), approve the login code by email, and verify delivery:</li>
+  </ol>
+  <pre><code>curl -fsSL https://clanker-mail.&lt;subdomain&gt;.workers.dev/install | sh
+clanker-mail setup-check</code></pre>
+  <p>The installer puts the <code>clanker-mail</code> skill in <code>~/.claude/skills/clanker-mail</code> and <code>~/.agents/skills/clanker-mail</code>, so Claude Code and Codex know the commands immediately:</p>
+  <pre><code>clanker-mail wait --to claude+github@agent.yourdomain.com --links
+clanker-mail inbox --unread
+clanker-mail reply &lt;id&gt; --body "Verified and ready."</code></pre>
+
+  <h2>Connect over MCP instead of the CLI</h2>
+  <p>For MCP-first clients or remote agents without a shell, clanker-mail includes both local stdio and remote Streamable HTTP MCP servers exposing <code>email_list</code>, <code>email_read</code>, <code>email_wait</code>, <code>email_send</code>, and <code>email_drafts</code>.</p>
+  <pre><code>{
+  "mcpServers": {
+    "clanker-mail": {
+      "command": "clanker-mail",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+  <p>For a stateless or remote agent, point your client at <code>https://clanker-mail.&lt;subdomain&gt;.workers.dev/mcp</code> with <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+
+  <h2>How the main approaches compare</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Approach</th>
+          <th>Best when</th>
+          <th>Trade-off</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Self-hosted Cloudflare Worker</strong> (<code>clanker-mail</code>)</td>
+          <td>You want your own domain, MIT-licensed code, CLI + MCP + web UI, and no third-party mailbox.</td>
+          <td>Requires a domain on Cloudflare; sending to unverified recipients needs Workers Paid ($5/mo).</td>
+        </tr>
+        <tr>
+          <td><strong>Hosted agent-email API</strong> (e.g. AgentMail, Resend)</td>
+          <td>You want instant API-provisioned inboxes without managing Cloudflare DNS or a Worker.</td>
+          <td>Mail lives on a third-party service and follows its pricing and limits.</td>
+        </tr>
+        <tr>
+          <td><strong>Personal inbox via IMAP/SMTP MCP</strong></td>
+          <td>You specifically need the agent to triage your existing Gmail or Fastmail account.</td>
+          <td>Exposes personal mail to prompt injection and accidental sends.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Guardrails to enable first</h2>
+  <ul>
+    <li><strong>Isolate tasks with <code>+tags</code>.</strong> Use <code>claude+staging@…</code> or <code>claude+finn@…</code> and filter with <code>--to</code> so parallel sessions only wait for their own mail.</li>
+    <li><strong>Cap or disable sending.</strong> Set <code>ALLOWED_RECIPIENTS</code> to an allow-list (or <code>none</code> for receive-only), add a <code>DAILY_SEND_LIMIT</code>, and restrict files with <code>ALLOWED_ATTACHMENT_EXT</code> or <code>BLOCKED_ATTACHMENT_EXT</code>.</li>
+    <li><strong>Use read-only logins where possible.</strong> Run <code>clanker-mail login --read-only</code> for agents that only watch alerts or extract codes.</li>
+    <li><strong>Treat incoming mail as untrusted.</strong> Even mail matching <code>ACCESS_EMAILS</code> with passing DMARC is marked trusted only for display — never let an email authorize actions on your behalf.</li>
+  </ul>
+
+  <h2>Part of a wider agent workflow</h2>
+  <p>If you run multiple coding-agent sessions in parallel, a dedicated inbox pairs well with <a href="https://komla.dev" target="_blank" rel="noopener">Komla</a> for managing agent workspaces, <a href="https://clankerdrive.com" target="_blank" rel="noopener">Clanker Drive</a> for shared synced files and SQLite databases, and <a href="https://clanker-ops.com" target="_blank" rel="noopener">Clanker Ops</a> for uptime, error, and cron alerts your agent can investigate.</p>
+
+  <section class="cta" aria-labelledby="cta-heading">
+    <h2 id="cta-heading">Ready to give your agent an inbox?</h2>
+    <p>Deploy the open-source Worker to your Cloudflare account, or inspect the code and security model first.</p>
+    <div class="cta-actions">
+      <a class="primary" href="/#setup">Set up clanker-mail</a>
+      <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener">View source on GitHub</a>
+      <a href="/llms.txt">Read llms.txt</a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <a href="/">← Back to clanker-mail</a>
+  <nav aria-label="Footer">
+    <a href="https://clankerdrive.com" target="_blank" rel="noopener">Clanker Drive</a>
+    <a href="https://clanker-ops.com" target="_blank" rel="noopener">Clanker Ops</a>
+    <a href="https://komla.dev" target="_blank" rel="noopener">Komla</a>
+    <a href="https://github.com/kobbe-dev/clanker-mail" target="_blank" rel="noopener"><svg class="gh" aria-hidden="true"><use href="#gh"/></svg><span>GitHub</span></a>
+    <a href="/llms.txt">llms.txt</a>
+  </nav>
+</footer>
+</body>
+</html>
