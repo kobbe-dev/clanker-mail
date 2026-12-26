@@ -362,6 +362,9 @@ const isTTY = process.stdout.isTTY;
 const c = (code, s) => (isTTY ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = (s) => c(2, s);
 const bold = (s) => c(1, s);
+// The Clanker Mail face, once at the start of a short answer to a person at a terminal. It is always the
+// calm one. Keep it out of JSON, lists, errors and output meant to be copied.
+const face = () => (isTTY ? `${process.env.NO_COLOR ? "\\o_o/" : c(94, "\\o_o/")} ` : "");
 
 function when(iso) {
   const d = new Date(iso);
@@ -1465,7 +1468,7 @@ async function doSend(body, opts, extra) {
   } else r = await api("POST", "/api/send", body);
   if (r.warning) process.stderr.write(`clanker-mail: warning: ${r.warning}\n`);
   if (opts.json || opts.json_full) return console.log(JSON.stringify(r));
-  console.log(sentLine(r, extra?.(r) ?? ""));
+  console.log(`${face()}${sentLine(r, extra?.(r) ?? "")}`);
 }
 
 // ------------------------------------------------------------ listing helpers
@@ -1577,7 +1580,7 @@ async function changeState(cmd, ids, opts) {
   const ok = ids.filter((id) => !bad.has(id));
   for (const [id, msg] of failed) process.stderr.write(`clanker-mail: ${id}: ${msg}\n`);
   if (opts.json || opts.json_full) console.log(JSON.stringify({ [action.verb.replace(/ /g, "_")]: ok, failed: [...bad] }));
-  else if (ok.length) console.log(`${action.verb}: ${ok.join(" ")}`);
+  else if (ok.length) console.log(`${face()}${action.verb}: ${ok.join(" ")}`);
   if (failed.length) process.exit(1);
 }
 
@@ -1649,7 +1652,7 @@ async function loggedIn(url, d, how) {
   const old = readConfigFile();
   saveLogin(url, d.token, { device_id: d.device_id, device_name: d.device_name });
   const ro = d.scope === "read" ? " with read-only access" : "";
-  console.log(`Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${ro}${how}.`);
+  console.log(`${face()}Logged in: this machine is device "${cleanLine(d.device_name)}" (${d.device_id})${ro}${how}.`);
   console.log(dim(`Config: ${cfgPath()}. Revoke it any time with: clanker-mail devices revoke ${d.device_id}`));
   // Logging in again replaces this machine's device token: revoke the old one so it doesn't linger.
   if (old.token?.startsWith(DEVICE_PREFIX) && old.token !== d.token && (old.url ?? "").replace(/\/+$/, "") === url) {
@@ -1782,13 +1785,13 @@ async function logout(opts) {
     });
   }
   if (source === "env") {
-    console.log(token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token. Unset CLANKER_MAIL_TOKEN." : "The token comes from CLANKER_MAIL_TOKEN; unset it.");
+    console.log(face() + (token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token. Unset CLANKER_MAIL_TOKEN." : "The token comes from CLANKER_MAIL_TOKEN; unset it."));
     return;
   }
   const c = readConfigFile();
   for (const k of ["token", "device_id", "device_name"]) delete c[k];
   writeConfigFile(c);
-  console.log(`${token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token and removed" : "Removed"} it from ${cfgPath()}.${url ? ` Log in again with: clanker-mail login` : ""}`);
+  console.log(`${face()}${token.startsWith(DEVICE_PREFIX) ? "Revoked this machine's token and removed" : "Removed"} it from ${cfgPath()}.${url ? ` Log in again with: clanker-mail login` : ""}`);
 }
 
 async function devices(pos, opts) {
@@ -1958,18 +1961,18 @@ async function cmdUpdate(opts) {
     console.log(`  • Local clone: git pull https://github.com/${UPSTREAM_REPO} v${rel.latest} && npm run deploy`);
   };
   if (!current) {
-    console.log("Your Worker predates version reporting" + (rel ? ` (latest release is v${rel.latest}).` : "."));
+    console.log(face() + "Your Worker predates version reporting" + (rel ? ` (latest release is v${rel.latest}).` : "."));
     instructions();
     return;
   }
   if (available) {
-    console.log(`${bold(`Update available: v${rel.latest}`)} (your Worker is v${current})`);
+    console.log(`${face()}${bold(`Update available: v${rel.latest}`)} (your Worker is v${current})`);
     console.log(dim(`Release: ${rel.url}`));
     instructions();
   } else if (rel) {
-    console.log(`Worker is up to date (v${current}).`);
+    console.log(`${face()}Worker is up to date (v${current}).`);
   } else {
-    console.log(`Worker version: v${current} (no upstream GitHub releases published yet).`);
+    console.log(`${face()}Worker version: v${current} (no upstream GitHub releases published yet).`);
   }
 }
 
@@ -2800,7 +2803,7 @@ async function main() {
     case "status": {
       const s = await getStatus();
       if (opts.json || opts.json_full) return console.log(JSON.stringify(s, null, opts.json_full ? 2 : 0));
-      console.log(`${bold(s.address)}`);
+      console.log(`${face()}${bold(s.address)}`);
       if (s.addresses?.length > 1) console.log(dim(`send as: ${s.addresses.slice(1).join(", ")}`));
       const draftsPart = s.drafts ? `   drafts: ${s.drafts}` : "";
       console.log(`unread: ${s.unread} (${s.unread_trusted} from trusted senders)   received: ${s.received}   sent: ${s.sent}${draftsPart}`);
@@ -2989,7 +2992,7 @@ async function main() {
         if (!ID_RE.test(id)) die(`not a draft id: ${id}`);
         const r = await api("POST", `/api/drafts/${encodeURIComponent(id)}/send`, {});
         if (opts.json || opts.json_full) return console.log(JSON.stringify(r, null, opts.json_full ? 2 : 0));
-        console.log(`Sent draft ${id} as ${bold(r.id)} to ${(r.to ?? []).join(", ")}`);
+        console.log(`${face()}Sent draft ${id} as ${bold(r.id)} to ${(r.to ?? []).join(", ")}`);
         if (r.warning) console.error(dim(`note: ${r.warning}`));
         return;
       }

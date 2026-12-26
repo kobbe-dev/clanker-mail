@@ -36,7 +36,7 @@
 </script>
 <script>window.plausible = window.plausible || function() { (window.plausible.q = window.plausible.q || []).push(arguments) }</script>
 <script defer fetchpriority="low" data-domain="clankermail.com" data-api="https://clanker-ops.com/a/wha1.tafjord-invest-as-2xwhnq.56.DaGecIWT1JU70cSx.bMbSw8OM0xqi-_iTWvVv0Z9VA4ZDRUoWOQP0oAbzqT4" src="https://clanker-ops.com/js/script.js"></script>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%20fill='none'%3E%3Cstyle%3E.b%7Bfill:%2318181b%7D.m%7Bcolor:%23f4f4f5%7D@media(prefers-color-scheme:dark)%7B.b%7Bfill:%23f4f4f5%7D.m%7Bcolor:%2309090b%7D%7D%3C/style%3E%3Crect%20class='b'%20width='32'%20height='32'%20rx='7'/%3E%3Cg%20class='m'%20transform='translate(4%204)%20scale(0.75)'%3E%3Ccircle%20cx='16'%20cy='4'%20r='1.9'%20fill='currentColor'/%3E%3Cpath%20d='M16%205.8V9'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'/%3E%3Crect%20x='4'%20y='9'%20width='24'%20height='18'%20rx='4'%20stroke='currentColor'%20stroke-width='2.5'/%3E%3Cpath%20d='M5.2%2011L16%2018.5L26.8%2011'%20stroke='currentColor'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Ccircle%20cx='12.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3Ccircle%20cx='19.5'%20cy='13'%20r='1.3'%20fill='currentColor'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2064%2064%22%20fill=%22none%22%3E%3Ctitle%3EClanker%20Mail%3C/title%3E%3Crect%20width=%2264%22%20height=%2264%22%20rx=%2214%22%20fill=%22%23174ee3%22/%3E%3Cg%20transform=%22translate(8%208)%20scale(0.75)%22%3E%3Crect%20x=%223%22%20y=%2210%22%20width=%2258%22%20height=%2245%22%20rx=%227%22%20fill=%22%23ffffff%22/%3E%3Cpath%20d=%22M6%2017%2028%2036.500q4%203.200%208%200L58%2017%22%20stroke=%22%23174ee3%22%20stroke-width=%225%22%20fill=%22none%22%20stroke-linecap=%22round%22%20stroke-linejoin=%22round%22/%3E%3Ccircle%20cx=%2224%22%20cy=%2220%22%20r=%223.900%22%20fill=%22%23174ee3%22/%3E%3Ccircle%20cx=%2240%22%20cy=%2220%22%20r=%223.900%22%20fill=%22%23174ee3%22/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: light dark;
@@ -86,7 +86,7 @@ header a, footer a, .actions a, .primary {
   min-height: 44px;
 }
 .brand { font-size: 23px; letter-spacing: -1.1px; font-weight: 720; gap: 9px; }
-.brand svg { width: 37px; }
+.brand img { display: block; }
 nav { gap: 36px; font-size: 15px; font-weight: 520; }
 .gh { width: 19px; height: 19px; }
 .btn-gh { border: 1px solid var(--line); border-radius: 10px; padding: 0 16px; }
@@ -196,26 +196,22 @@ th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom
 .tool-drive {
   --tool-accent: #e5a928;
   --tool-ink: #8a5600;
-  --tool-icon-bg: #fff1ca;
   --tool-bg: #fffdf5;
 }
 .tool-ops {
   --tool-accent: #107652;
   --tool-ink: #107652;
-  --tool-icon-bg: #e2f3ec;
   --tool-bg: #f6fbf8;
 }
 @media (prefers-color-scheme: dark) {
   .tool-drive {
     --tool-accent: #ffda79;
     --tool-ink: #ffda79;
-    --tool-icon-bg: #463516;
     --tool-bg: #262218;
   }
   .tool-ops {
     --tool-accent: #7bdcb7;
     --tool-ink: #7bdcb7;
-    --tool-icon-bg: #163329;
     --tool-bg: #182621;
   }
 }
@@ -231,21 +227,7 @@ th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom
   align-items: center;
   gap: 12px;
 }
-.tool-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 11px;
-  background: var(--tool-icon-bg);
-  color: var(--tool-ink);
-  flex: none;
-}
-.tool-icon svg {
-  width: 26px;
-  height: 26px;
-}
+.tool-icon { flex: none; }
 .tool-arrow {
   color: var(--soft);
   transition: transform 160ms ease, color 160ms ease;
@@ -308,14 +290,10 @@ th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom
 <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true"><symbol id="gh" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></symbol></svg>
 <header>
   <a class="brand" href="/">
-    <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
-      <circle cx="16" cy="4" r="1.75" fill="currentColor"/>
-      <path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-      <rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/>
-      <path d="M5.2 11L16 18.5L26.8 11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="12.5" cy="13" r="1.15" fill="currentColor"/>
-      <circle cx="19.5" cy="13" r="1.15" fill="currentColor"/>
-    </svg>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/mark-on-dark.svg">
+      <img src="/mark.svg" width="36" height="36" alt="">
+    </picture>
     <span>clanker-mail</span>
   </a>
   <nav aria-label="Primary">
@@ -445,16 +423,7 @@ th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom
       <a class="tool-card tool-drive" href="https://clankerdrive.com" target="_blank" rel="noopener">
         <div class="tool-card-head">
           <div class="tool-title">
-            <span class="tool-icon" aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none">
-                <circle cx="20.5" cy="6.5" r="1.75" fill="currentColor"/>
-                <path d="M20.5 8.25V11.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-                <path d="M4 23V12a3 3 0 0 1 3-3h4.2a2 2 0 0 1 1.6.8l1.4 1.9a2 2 0 0 0 1.6.8H24a4 4 0 0 1 4 4V23a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
-                <circle cx="11.5" cy="17.5" r="1.35" fill="currentColor"/>
-                <circle cx="20.5" cy="17.5" r="1.35" fill="currentColor"/>
-                <path d="M13.5 22.5h5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-              </svg>
-            </span>
+            <img class="tool-icon" src="/clanker-drive.svg" width="40" height="40" alt="" loading="lazy">
             <h3>Clanker Drive</h3>
           </div>
           <span class="tool-arrow" aria-hidden="true">↗</span>
@@ -465,16 +434,7 @@ th, td { padding: 12px 8px; vertical-align: top; text-align: left; border-bottom
       <a class="tool-card tool-ops" href="https://clanker-ops.com" target="_blank" rel="noopener">
         <div class="tool-card-head">
           <div class="tool-title">
-            <span class="tool-icon" aria-hidden="true">
-              <svg viewBox="0 0 32 32" fill="none">
-                <circle cx="16" cy="4" r="1.75" fill="currentColor"/>
-                <path d="M16 5.75V9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
-                <rect x="4" y="9" width="24" height="18" rx="4" stroke="currentColor" stroke-width="2.2"/>
-                <circle cx="11.5" cy="14.5" r="1.35" fill="currentColor"/>
-                <circle cx="20.5" cy="14.5" r="1.35" fill="currentColor"/>
-                <path d="M7.5 21.5h4.2l1.8-3.8 2.6 6.1 2.1-4.3 1.3 2h5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-            </span>
+            <img class="tool-icon" src="/clanker-ops.svg" width="40" height="40" alt="" loading="lazy">
             <h3>Clanker Ops</h3>
           </div>
           <span class="tool-arrow" aria-hidden="true">↗</span>

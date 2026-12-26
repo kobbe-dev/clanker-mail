@@ -16,6 +16,7 @@
 - `install.sh` — Installer script served at `GET /install`.
 - `test/` — Worker tests (Vitest + Miniflare DO/R2, sequential via `fileParallelism: false`).
 - `cli/test/` — CLI & installer tests (`node:test` against a fake Worker).
+- `CLANKER-DRIVE.md` — Shared files outside git, such as the logo files and their rules.
 
 ## Verify Changes
 

@@ -2066,6 +2066,29 @@ test("status shows extra configured senders when addresses has multiple entries"
   );
 });
 
+test("the typed face opens a short answer at a terminal only, and stays out of JSON and pipes", async () => {
+  const status = {
+    address: SELF, unread: 0, unread_trusted: 0, received: 0, sent: 0, recipients_24h: 0, daily_send_limit: null,
+    access_emails: [], allowed_recipients: [],
+  };
+  await withAuthWorker({ "GET /api/status": [200, status] }, async ({ w, go }) => {
+    const env = { CLANKER_MAIL_URL: w.url, CLANKER_MAIL_TOKEN: "cm_tok", NO_COLOR: "" };
+    // The child's stdout is a pipe, so tell it that it is a terminal.
+    const tty = { ...env, NODE_OPTIONS: "--import=data:text/javascript,process.stdout.isTTY=true" };
+    const [piped, colour, plain, json] = await Promise.all([
+      go(["status"], { env }),
+      go(["status"], { env: tty }),
+      go(["status"], { env: { ...tty, NO_COLOR: "1" } }),
+      go(["status", "--json"], { env: tty }),
+    ]);
+    assert.ok(piped.out.startsWith(`${SELF}\n`), piped.out);
+    assert.ok(colour.out.startsWith("\x1b[94m\\o_o/\x1b[0m "), colour.out);
+    assert.ok(plain.out.startsWith("\\o_o/ "), plain.out);
+    assert.equal(colour.out.split("o_o").length, 2, "one face per answer");
+    assert.equal(JSON.parse(json.out).address, SELF);
+  });
+});
+
 test("status labels full access emails as the user's own and leaves out @domains", async () => {
   await withAuthWorker(
     {
