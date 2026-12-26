@@ -26,6 +26,8 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
+    "pretypecheck": "test -x node_modules/.bin/tsc || (unset npm_config_allow_scripts && npm ci)",
+    "preverify": "test -x node_modules/.bin/tsc && test -x node_modules/.bin/vitest || (unset npm_config_allow_scripts && npm ci)",
     "test": "vitest run && node --test cli/test/*.test.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
     "verify": "npm run typecheck && npm test"
